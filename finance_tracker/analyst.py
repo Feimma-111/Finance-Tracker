@@ -41,6 +41,7 @@ from .models import (
     shift_month,
     to_home_cents,
 )
+from .paycheck import describe_paycheck, next_paycheck
 from .portfolio import Return, account_balances, close_on, combine, holding_returns, period_start, position_key
 from .prices import PriceService, PriceUnavailable
 from .reports import GoalPlan, cap_statuses, group_purchases, month_share, monthly_pay_cents, value_holdings
@@ -547,6 +548,8 @@ exactly as written. Never do arithmetic or produce a number that isn't in the fa
 each goal is on track for its date.
 - Ideas must be specific: aim them at the biggest categories they control or \
 at a cap that's over. Never suggest cutting costs someone else covers.
+- If the facts list the user's next paycheck, you may say when it comes and \
+what their cash will be once it's in. It isn't part of the monthly averages.
 - Don't recommend investments, accounts or financial products.
 - Plain, encouraging language. Address the user as "you". One short sentence per item.
 """
@@ -816,6 +819,18 @@ def savings_facts(store: Store, service: PriceService, today: date) -> str:
         lines.append("")
         lines.append("Your hourly pay isn't set in Settings, so only recorded income is used.")
 
+    # ---- the next paycheck, if you entered one on the Home screen (not a transaction yet)
+    upcoming = next_paycheck(store)
+    pay_rate = None  # units of its currency per US dollar
+    if upcoming:
+        try:
+            pay_rate = service.fx_rate(upcoming.currency)
+        except PriceUnavailable:
+            pass
+    paycheck_line = describe_paycheck(upcoming, today, pay_rate)  # None once pay day has passed
+    if paycheck_line:
+        lines.append(paycheck_line)
+
     # ---- recent complete months: income and spending you control
     current = month_of(today)
     months = [shift_month(current, -i) for i in range(1, SAVINGS_MONTHS + 1)]
@@ -922,7 +937,11 @@ def savings_facts(store: Store, service: PriceService, today: date) -> str:
     cash = [h for h in store.holdings() if h.asset_type is AssetType.CASH]
     balances = account_balances(cash, store.account_changes(today))
     liquid = value_holdings(cash, service.quote, balances, fx=service.fx_rate)
-    lines.append(f"Cash in your accounts right now: {format_money(liquid.total_cents)}.")
+    cash_line = f"Cash in your accounts right now: {format_money(liquid.total_cents)}"
+    if paycheck_line and upcoming and pay_rate:
+        after = liquid.total_cents + to_home_cents(upcoming.cents, pay_rate)
+        cash_line += f" ({format_money(after)} once your next paycheck is in, before any spending until then)"
+    lines.append(cash_line + ".")
 
     # ---- goals
     goals = store.goals()

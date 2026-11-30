@@ -56,6 +56,18 @@ export interface Income {
   monthly_cents: number | null;
 }
 
+/** Your next paycheck, before it's paid: extra context for the AI. ``cents`` is in ``currency`` (your pay's). */
+export interface Paycheck {
+  pay_on: string;
+  days_until: number; // negative once pay day has passed
+  cents: number;
+  currency: string;
+  estimated: boolean; // worked out from hours x your hourly pay, not typed in
+  hours: number | null;
+  per_hour_cents: number | null; // take-home per hour of work
+  deducted_pct: number | null; // share of hours x hourly pay that came out (taxes and so on)
+}
+
 /** A savings goal. Amounts are USD cents unless they say "set" (as entered, in ``currency``). */
 export interface Goal {
   id: number;
@@ -548,6 +560,10 @@ export const api = {
   deleteGoal: (id: number) => request<void>(`/api/goals/${id}`, { method: "DELETE" }),
   savingsCheck: () => request<SavingsCheck>("/api/ai/savings", { method: "POST" }),
   oneOffDeposits: () => request<Transaction[]>("/api/savings/one-offs"),
+  paycheck: () => request<Paycheck | null>("/api/paycheck"),
+  savePaycheck: (body: { pay_on: string; hours: number | null; amount: string }) =>
+    request<Paycheck>("/api/paycheck", json("PUT", body)),
+  clearPaycheck: () => request<void>("/api/paycheck", { method: "DELETE" }),
   saveCaps: (caps: { category: string; amount: string | null }[], currency: string) =>
     request<Caps>("/api/caps", json("PUT", { caps, currency })),
   transfers: () => request<TransferItem[]>("/api/transfers"),

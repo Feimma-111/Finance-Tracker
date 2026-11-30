@@ -11,7 +11,7 @@ const CURRENCY_CHOICES: [string, string][] = [
   ["EUR", "Euro (€)"], ["GBP", "British pound (£)"], ["CAD", "Canadian dollar (CA$)"],
 ];
 
-function oneYearFromToday(): string {
+export function oneYearFromToday(): string {
   const [y, m, d] = todayIso().split("-");
   return `${Number(y) + 1}-${m}-${d}`;
 }
@@ -20,8 +20,17 @@ function oneYearFromToday(): string {
    Validation happens on the server (the same rules as the terminal app);
    this form just shows the server's message if something's off. */
 
-export function TransactionForm({ onSaved, version }: { onSaved: () => void; version: number }) {
-  const [mode, setMode] = useState<Kind | "transfer">("expense");
+/** What to fill the form in with, e.g. a paycheck that just arrived. */
+export interface EntryStart {
+  kind: Kind;
+  description: string;
+  amount: string;
+  currency?: string; // the amount's currency: an account in it is picked
+  date: string;
+}
+
+export function TransactionForm({ onSaved, version, start }: { onSaved: () => void; version: number; start?: EntryStart }) {
+  const [mode, setMode] = useState<Kind | "transfer">(start?.kind ?? "expense");
   return (
     <div className="form">
       <div className="segmented" role="group" aria-label="Transaction type">
@@ -34,15 +43,15 @@ export function TransactionForm({ onSaved, version }: { onSaved: () => void; ver
       {mode === "transfer" ? (
         <TransferForm onSaved={onSaved} version={version} />
       ) : (
-        <EntryForm kind={mode} onSaved={onSaved} version={version} />
+        <EntryForm kind={mode} onSaved={onSaved} version={version} start={start} />
       )}
     </div>
   );
 }
 
-function EntryForm({ kind, onSaved, version }: { kind: Kind; onSaved: () => void; version: number }) {
-  const [description, setDescription] = useState("");
-  const [amount, setAmount] = useState("");
+function EntryForm({ kind, onSaved, version, start }: { kind: Kind; onSaved: () => void; version: number; start?: EntryStart }) {
+  const [description, setDescription] = useState(start?.description ?? "");
+  const [amount, setAmount] = useState(start?.amount ?? "");
   const [category, setCategory] = useState("");
   // The category you've used before for this description fills itself in;
   // once you type or pick one yourself, yours wins.
@@ -73,7 +82,7 @@ function EntryForm({ kind, onSaved, version }: { kind: Kind; onSaved: () => void
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [description, kind, picked]);
-  const [date, setDate] = useState(todayIso());
+  const [date, setDate] = useState(start?.date ?? todayIso());
   const [repeat, setRepeat] = useState<Frequency | "">("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null);
@@ -89,7 +98,11 @@ function EntryForm({ kind, onSaved, version }: { kind: Kind; onSaved: () => void
   );
   // Travel mode's account wins over the last one used.
   const travel = settings.data?.travel_account_id ?? null;
-  const fallback = travel !== null && accounts.some((a) => a.id === travel) ? travel : lastAccount(accounts);
+  let fallback = travel !== null && accounts.some((a) => a.id === travel) ? travel : lastAccount(accounts);
+  // Filled in with an amount in a known currency (a paycheck): an account in that currency.
+  if (start?.currency && accounts.find((a) => a.id === fallback)?.currency !== start.currency) {
+    fallback = accounts.find((a) => a.currency === start.currency)?.id ?? fallback;
+  }
   const accountId = accountChoice !== undefined ? accountChoice : covered ? null : fallback;
   // The amount is typed in the account's currency.
   const currency = accounts.find((a) => a.id === accountId)?.currency ?? "USD";

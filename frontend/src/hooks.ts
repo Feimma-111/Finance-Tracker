@@ -1,4 +1,17 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type KeyboardEvent } from "react";
+
+/** Props for a row that's clickable and also reachable by keyboard. */
+export const pressRow = (onPress: () => void) => ({
+  tabIndex: 0,
+  role: "button" as const,
+  onClick: onPress,
+  onKeyDown: (e: KeyboardEvent) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      onPress();
+    }
+  },
+});
 
 export interface AsyncState<T> {
   data?: T;

@@ -38,7 +38,7 @@ export function GoalsCard({ version, onChanged, status }: { version: number; onC
           ))}
         </ul>
       )}
-      <SavingsCheckPanel status={status} hasGoals={list.length > 0} />
+      <SavingsCheckPanel status={status} hasGoals={list.length > 0} version={version} />
       {editing && (
         <GoalSheet
           goal={editing === "new" ? null : editing}
@@ -269,9 +269,10 @@ function OneOffQuestion({ covered, onMarked }: { covered: string[]; onMarked: ()
   );
 }
 
-function SavingsCheckPanel({ status, hasGoals }: { status: AsyncState<AiStatus>; hasGoals: boolean }) {
+function SavingsCheckPanel({ status, hasGoals, version }: { status: AsyncState<AiStatus>; hasGoals: boolean; version: number }) {
   const [settingsVersion, setSettingsVersion] = useState(0);
   const settings = useAsync(api.settings, [settingsVersion]);
+  const paycheck = useAsync(api.paycheck, [version]).data;
   const [result, setResult] = useState<SavingsCheck | null>(savedCheck);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -329,6 +330,12 @@ function SavingsCheckPanel({ status, hasGoals }: { status: AsyncState<AiStatus>;
         <p className="hint" style={{ margin: 0 }}>
           Using your pay: {moneyIn(income.hourly_cents ?? 0, income.currency)} an hour × {income.hours_per_week} hours a week,
           about {moneyIn(income.monthly_cents, income.currency)} a month take-home.
+        </p>
+      )}
+      {paycheck && paycheck.days_until >= 0 && (
+        <p className="hint" style={{ margin: 0 }}>
+          Also using your next paycheck: {paycheck.estimated ? "about " : ""}{moneyIn(paycheck.cents, paycheck.currency)} on{" "}
+          {dateCompact(paycheck.pay_on)}{paycheck.hours ? `, for ${paycheck.hours} hours of work` : ""}.
         </p>
       )}
       <OneOffQuestion

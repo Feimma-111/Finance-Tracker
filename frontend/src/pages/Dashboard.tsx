@@ -154,7 +154,7 @@ export function Dashboard({ version, onChanged }: { version: number; onChanged: 
             <span className="card-subtitle">Next 30 days</span>
             <a className="card-action" href="#/transactions">Manage</a>
           </div>
-          <Upcoming version={version} />
+          <Upcoming version={version} onChanged={onChanged} />
         </div>
       </section>
 

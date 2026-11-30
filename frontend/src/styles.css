@@ -273,9 +273,16 @@ select { width: auto; padding-right: 30px; cursor: pointer; }
 .field select { width: 100%; }
 input::placeholder { color: var(--text-muted); opacity: 0.8; }
 input:disabled { opacity: 0.6; }
-.money-input { position: relative; }
-.money-input > i { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: var(--text-muted); font-style: normal; }
-.money-input > input { padding-left: 26px; }
+/* An amount with its currency symbol in front. The box is drawn around both, so
+   a long symbol (NT$, CA$) pushes the number over instead of covering it. */
+.money-input {
+  display: flex; align-items: center; gap: 4px; padding-left: 12px;
+  border-radius: 10px; background: var(--fill); transition: box-shadow 0.15s;
+}
+.money-input:focus-within { box-shadow: 0 0 0 4px var(--focus-ring); }
+.money-input > i { flex: none; color: var(--text-muted); font-style: normal; }
+.money-input > input { flex: 1; min-width: 0; padding-left: 0; background: transparent; }
+.money-input > input:focus { box-shadow: none; }
 
 /* Buttons: filled blue for the main action, gray-filled with blue text for
    the rest (Apple's "gray" button style). */
@@ -618,6 +625,12 @@ table.clickable-rows tbody tr:focus-visible { box-shadow: inset 0 0 0 3px var(--
 }
 .upcoming li { grid-template-columns: auto minmax(0, 1fr) auto; }
 .upcoming li + li::before { left: 52px; }
+/* Your next paycheck, first in Upcoming. On pay day it asks you to record it. */
+.paycheck-row.pressable { border-radius: 10px; }
+.paycheck-row .tx-sub { white-space: normal; }
+.paycheck-row.arrived { align-items: start; }
+.paycheck-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 6px; font-size: 13px; }
+.add-paycheck { margin-top: 10px; }
 .tx-main { display: grid; min-width: 0; }
 .tx-name { font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .tx-sub { font-size: 13px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

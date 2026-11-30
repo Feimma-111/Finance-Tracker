@@ -56,6 +56,9 @@ PUT    /api/goals/{id}               change one
 DELETE /api/goals/{id}               remove one
 POST   /api/ai/savings               the AI on how much you can save (not saved)
 GET    /api/savings/one-offs         big one-time deposits left out of monthly income
+GET    /api/paycheck                 your next paycheck, before it's paid (null if none)
+PUT    /api/paycheck                 set it: pay day, hours worked, amount (blank = from your hours)
+DELETE /api/paycheck                 clear it
 GET    /api/transfers                moves between your own accounts
 POST   /api/transfers                record one (converts currencies at that day's rate if needed)
 DELETE /api/transfers/{id}           remove one
@@ -137,6 +140,7 @@ from .models import (
     shift_month,
 )
 from .paths import FRONTEND_DIST, database_path
+from .paycheck import Paycheck, clear_paycheck, next_paycheck, save_paycheck
 from .prices import PriceProvider, PriceService, PriceUnavailable, YahooPriceProvider
 from .store import Store
 
@@ -281,6 +285,13 @@ class SettingsIn(BaseModel):
     income_currency: Optional[str] = Field(None, max_length=3)
     income_hours_per_week: Optional[float] = Field(None, ge=0, le=100)
     income_tax_pct: Optional[float] = Field(None, ge=0, le=60)
+
+
+class PaycheckIn(BaseModel):
+    pay_on: str = Field(description="YYYY-MM-DD, today or later")
+    hours: Optional[float] = Field(None, description="hours of work it pays for")
+    amount: Optional[str] = Field(None, max_length=30, description="take-home, in your pay's currency; "
+                                                                    "blank = worked out from hours x hourly pay")
 
 
 class GoalIn(BaseModel):
@@ -1340,6 +1351,27 @@ def create_app(
         pay = pay_estimate(store, price_service(store))
         return [_tx_json(t) for t in one_off_income(store, today(), pay["monthly"] if pay else None)]
 
+    @app.get("/api/paycheck")
+    def get_paycheck(store: Store = Depends(get_store)) -> Optional[Dict[str, Any]]:
+        """The paycheck you said is coming, or null. Once pay day has passed,
+        ``days_until`` is negative and the AI is no longer told about it."""
+        return _paycheck_json(next_paycheck(store), today())
+
+    @app.put("/api/paycheck")
+    def put_paycheck(body: PaycheckIn, store: Store = Depends(get_store)) -> Optional[Dict[str, Any]]:
+        try:
+            pay_on = parse_date(body.pay_on, today=today(), allow_future=True)
+            amount = (body.amount or "").strip()
+            saved = save_paycheck(store, pay_on, body.hours or None, parse_money(amount) if amount else None, today())
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+        return _paycheck_json(saved, today())
+
+    @app.delete("/api/paycheck", status_code=204)
+    def delete_paycheck(store: Store = Depends(get_store)) -> Response:
+        clear_paycheck(store)
+        return Response(status_code=204)
+
     @app.post("/api/ai/savings")
     def savings_check(store: Store = Depends(get_store)) -> Dict[str, Any]:
         """How much you can save and whether your goals are on track, from your
@@ -1743,6 +1775,21 @@ def _income_json(store: Store) -> Dict[str, Any]:
         "hours_per_week": hours,
         "tax_pct": tax,
         "monthly_cents": reports.monthly_pay_cents(hourly, hours, tax) if hourly and hours else None,
+    }
+
+
+def _paycheck_json(p: Optional[Paycheck], today: date) -> Optional[Dict[str, Any]]:
+    if p is None:
+        return None
+    return {
+        "pay_on": p.pay_on.isoformat(),
+        "days_until": p.days_until(today),
+        "cents": p.cents,  # in ``currency``
+        "currency": p.currency,
+        "estimated": p.estimated,
+        "hours": p.hours,
+        "per_hour_cents": p.per_hour_cents,
+        "deducted_pct": p.deducted_pct,
     }
 
 

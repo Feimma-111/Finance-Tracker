@@ -1,4 +1,4 @@
-import { Fragment, useState, type FormEvent, type KeyboardEvent } from "react";
+import { Fragment, useState, type FormEvent } from "react";
 import {
   api, type AssetType, type Change, type HoldingsReview, type NetWorthLine, type Period, type PortfolioHolding, type Position,
   type Transaction,
@@ -8,7 +8,7 @@ import { AllocationDonut, NetWorthChart } from "../components/charts";
 import { HoldingForm } from "../components/forms";
 import { Sheet } from "../components/Sheet";
 import { assetMeta, currencySymbol, dateCompact, dateLabel, money, moneyIn, quantity, seriesVar, signedMoney } from "../format";
-import { useAsync, useNarrow } from "../hooks";
+import { pressRow, useAsync, useNarrow } from "../hooks";
 import { AssetIcon } from "../icons";
 import { DateInput } from "../components/DateInput";
 import { EditTransactionSheet } from "../components/TransactionList";
@@ -211,19 +211,6 @@ const amountOf = (type: string, n: number) => `${quantity(n)} ${type === "stock"
 /** All purchases of the same investment share this (matches the server's position key). */
 const positionKey = (h: { asset_type: string; symbol: string | null; name: string }) =>
   `${h.asset_type}:${(h.symbol ?? h.name).toUpperCase()}`;
-/** Props for a row that's clickable and also reachable by keyboard. */
-const pressRow = (onPress: () => void) => ({
-  tabIndex: 0,
-  role: "button" as const,
-  onClick: onPress,
-  onKeyDown: (e: KeyboardEvent) => {
-    if (e.key === "Enter" || e.key === " ") {
-      e.preventDefault();
-      onPress();
-    }
-  },
-});
-
 /** One row per investment; open it to see each purchase's gains, and click one to edit it. */
 function InvestmentTable({
   positions, lots, periodLabel, onEdit,

@@ -227,6 +227,7 @@ finance_tracker/
   backup.py                 daily backups, safety copies, restore
   analyst.py                AI reviews: fact sheet + Ollama client
   assistant.py              AI questions: lookup tools, the tool loop, number check
+  paycheck.py               your next paycheck before it's paid, described for the AI
   importer.py               CSV import: column guessing, parsing, duplicate detection
   cli.py                    terminal menus and validated input
   legacy.py                 importer for the original JSON-lines save file
@@ -275,6 +276,7 @@ Every endpoint except `/api/auth/...` requires a signed-in session.
 | GET / POST | `/api/goals` | savings goals with progress and what each needs per month / add one |
 | PUT / DELETE | `/api/goals/{id}` | change / remove one |
 | POST | `/api/ai/savings` | how much you can save and whether goals are on track (not saved) |
+| GET / PUT / DELETE | `/api/paycheck` | your next paycheck before it's paid (null if none) / set it / clear it |
 | GET / PUT | `/api/caps?month=` | spending caps with how much of each is spent / set or remove caps |
 | GET / POST | `/api/transfers` | moves between your own accounts / record one (converting currencies if needed) |
 | DELETE | `/api/transfers/{id}` | remove one |
@@ -410,13 +412,30 @@ computed in Python:
   complete months
 - what you spent that's under your control (covered costs left out)
 - what's left over each month, and your recurring bills
-- your cash right now
+- your cash right now, and what it'll be once your next paycheck is in
 - each goal's progress and monthly need, including in hours of work at your
   after-tax pay
 
 It says what you can realistically save, whether each goal is on track, and
 where to free up money. It doesn't recommend investments. Follow-up questions
 work like the other AI panels.
+
+**Your next paycheck.** Money you haven't been paid yet isn't a transaction, so
+the AI couldn't know about it. On the Home screen, **Upcoming → Add your next
+paycheck** takes the pay day, the hours of work it pays for, and the take-home
+amount. Leave the amount blank and it's worked out from those hours and your
+pay in Settings (hours × hourly, minus tax). The savings check and every
+question chat are then told about it, with the numbers worked out in Python:
+"$612.40 on Friday, Dec 4 (in 5 days), for 38 hours of work. That's $16.12 an
+hour take-home; at your $18.50 an hour, about 12.9% comes out for taxes and
+other deductions." Numbers the AI quotes from it count as checked.
+
+From pay day on, the row asks "Did it come in?". **Record it** opens the usual
+form filled in (Paycheck, the amount, the pay day, an account in its currency),
+so you can correct the amount to what actually arrived. Saving it clears the
+reminder. After pay day the AI isn't told about it any more, even if you
+haven't recorded it, so it isn't mixed up with income you've recorded. It's stored as a few settings, since there's only ever one
+(`paycheck.py`).
 
 **Money for covered costs.** If someone sends you money to pay for covered
 costs (say, parents send $19,900 for tuition and rent), record it as income in
@@ -640,6 +659,7 @@ paused. Stopping a rule keeps the transactions it already created.
 - [x] Monthly spending caps per category, with the AI on any that go over
 - [x] Savings goals, your pay, and an AI savings check; category suggestions
 - [x] Buying more of an investment: one row per investment, each purchase underneath
+- [x] Your next paycheck and the hours it pays for, as context for the AI
 - [ ] Next: move to an always-on Raspberry Pi ([plan](docs/raspberry-pi.md))
 - [ ] Later: Wake-on-LAN to turn the PC on from the app
 

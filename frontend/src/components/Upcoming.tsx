@@ -1,7 +1,11 @@
-import { api } from "../api";
-import { dateShort, FREQUENCIES, moneyIn, todayIso } from "../format";
-import { useAsync } from "../hooks";
+import { useState, type FormEvent } from "react";
+import { api, type Paycheck } from "../api";
+import { currencySymbol, dateShort, FREQUENCIES, moneyIn, todayIso } from "../format";
+import { pressRow, useAsync } from "../hooks";
 import { CategoryIcon } from "../icons";
+import { DateInput } from "./DateInput";
+import { oneYearFromToday, TransactionForm } from "./forms";
+import { Sheet } from "./Sheet";
 
 const WINDOW_DAYS = 30;
 
@@ -17,38 +21,220 @@ function when(days: number): string {
   return `In ${days} days`;
 }
 
-/** Recurring bills and paychecks due in the next 30 days (Rocket Money's "Upcoming"). */
-export function Upcoming({ version }: { version: number }) {
+/** Currencies shown without cents (NT$, ¥, ₩). */
+const WHOLE = ["TWD", "JPY", "KRW"];
+/** 61240 -> "612.40", for a text field. */
+const plain = (cents: number, currency: string) => (cents / 100).toFixed(WHOLE.includes(currency) ? 0 : 2);
+const hoursText = (hours: number) => `${hours} hour${hours === 1 ? "" : "s"}`;
+
+/** Your next paycheck (if you've added it), then recurring bills and paychecks due in the next 30 days
+    (Rocket Money's "Upcoming"). */
+export function Upcoming({ version, onChanged }: { version: number; onChanged: () => void }) {
   const rules = useAsync(api.recurring, [version]);
+  const pay = useAsync(api.paycheck, [version]);
+  const [editing, setEditing] = useState(false);
+  const [recording, setRecording] = useState(false);
   const due = (rules.data ?? [])
     .filter((r) => r.active && daysUntil(r.next_due) <= WINDOW_DAYS)
     .sort((a, b) => a.next_due.localeCompare(b.next_due));
+  const paycheck = pay.data ?? null;
 
-  if (rules.data && !due.length) {
-    return (
-      <p className="hint" style={{ margin: 0 }}>
-        Nothing due in the next 30 days. Choose a “Repeat” option when adding rent, subscriptions, or paychecks and
-        they'll show up here.
-      </p>
-    );
+  return (
+    <>
+      {(paycheck || due.length > 0) && (
+        <ul className="upcoming">
+          {paycheck && (
+            <PaycheckRow paycheck={paycheck} onEdit={() => setEditing(true)} onRecord={() => setRecording(true)} />
+          )}
+          {due.map((rule) => (
+            <li key={rule.id}>
+              <CategoryIcon category={rule.category} hint={rule.description} size={34} />
+              <div className="tx-main">
+                <span className="tx-name">{rule.description}</span>
+                <span className="tx-sub" title={`Next on ${dateShort(rule.next_due)}`}>
+                  {when(daysUntil(rule.next_due))} · {FREQUENCIES.find((f) => f.value === rule.frequency)?.label}
+                </span>
+              </div>
+              <span className={`tx-amount num ${rule.kind === "income" ? "amount-income" : ""}`}>
+                {rule.kind === "income" ? "+" : ""}{moneyIn(rule.amount_cents, rule.currency)}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+      {rules.data && !due.length && (
+        paycheck ? (
+          <p className="hint" style={{ margin: "8px 0 0" }}>Nothing else due in the next 30 days.</p>
+        ) : (
+          <p className="hint" style={{ margin: 0 }}>
+            Nothing due in the next 30 days. Choose a “Repeat” option when adding rent, subscriptions, or paychecks
+            and they'll show up here.
+          </p>
+        )
+      )}
+      {pay.data === null && (
+        <button type="button" className="btn btn-small add-paycheck" onClick={() => setEditing(true)}>
+          + Add your next paycheck
+        </button>
+      )}
+      {pay.error && <p className="message error" style={{ margin: "8px 0 0" }}>{pay.error}</p>}
+
+      {editing && (
+        <PaycheckSheet
+          current={paycheck}
+          onClose={() => setEditing(false)}
+          onSaved={() => {
+            setEditing(false);
+            onChanged();
+          }}
+        />
+      )}
+      {recording && paycheck && (
+        <Sheet title="Record your paycheck" onClose={() => setRecording(false)}>
+          <p className="hint" style={{ margin: "0 0 12px" }}>
+            Change the amount if what came in is different. Once it's saved, the reminder goes away.
+          </p>
+          <TransactionForm
+            version={version}
+            start={{
+              kind: "income", description: "Paycheck", amount: plain(paycheck.cents, paycheck.currency),
+              currency: paycheck.currency, date: paycheck.pay_on,
+            }}
+            onSaved={() => {
+              // It's income now, so it's no longer on its way.
+              api.clearPaycheck().catch(() => {}).finally(() => {
+                setRecording(false);
+                onChanged();
+              });
+            }}
+          />
+        </Sheet>
+      )}
+    </>
+  );
+}
+
+/** Coming up: click to change it. On pay day or after: record it as income. */
+function PaycheckRow({ paycheck: p, onEdit, onRecord }: { paycheck: Paycheck; onEdit: () => void; onRecord: () => void }) {
+  const arrived = p.days_until <= 0;
+  const details = [
+    p.days_until < 0 ? `Was due ${dateShort(p.pay_on)}` : when(p.days_until),
+    p.hours ? hoursText(p.hours) : null,
+    p.estimated ? "estimated" : null,
+  ].filter(Boolean).join(" · ");
+
+  return (
+    <li
+      className={`paycheck-row ${arrived ? "arrived" : "pressable"}`}
+      {...(arrived ? {} : { ...pressRow(onEdit), "aria-label": "Change your next paycheck" })}
+    >
+      <CategoryIcon category="Paycheck" size={34} />
+      <div className="tx-main">
+        <span className="tx-name">Next paycheck</span>
+        <span className="tx-sub" title={`Pay day ${dateShort(p.pay_on)}`}>{details}</span>
+        {arrived && (
+          <span className="paycheck-actions">
+            <span className="subtle">Did it come in?</span>
+            <button type="button" className="btn btn-small btn-primary" onClick={onRecord}>Record it</button>
+            <button type="button" className="btn btn-small" onClick={onEdit}>Change</button>
+          </span>
+        )}
+      </div>
+      <span className="tx-amount num amount-income">
+        {p.estimated ? "≈ " : ""}+{moneyIn(p.cents, p.currency)}
+      </span>
+    </li>
+  );
+}
+
+/** Pay day, the hours it pays for, and the amount (or leave it blank to work it out from your hours). */
+function PaycheckSheet({ current, onClose, onSaved }: { current: Paycheck | null; onClose: () => void; onSaved: () => void }) {
+  const settings = useAsync(api.settings, []);
+  const income = settings.data?.income;
+  const currency = current?.currency ?? income?.currency ?? "USD";
+  const [payOn, setPayOn] = useState(current && current.days_until >= 0 ? current.pay_on : "");
+  const [hours, setHours] = useState(current?.hours ? String(current.hours) : "");
+  const [amount, setAmount] = useState(current && !current.estimated ? plain(current.cents, currency) : "");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  // Your hourly pay, if it's in the same currency: hourly x hours, minus tax (the server does the same).
+  const hourly = income?.currency === currency ? income.hourly_cents : null;
+  const worked = Number(hours);
+  const estimate = hourly && worked > 0 ? Math.round((hourly * worked * (100 - (income?.tax_pct ?? 0))) / 100) : null;
+
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await api.savePaycheck({ pay_on: payOn, hours: hours.trim() ? worked : null, amount: amount.trim() });
+      onSaved();
+    } catch (e) {
+      setError((e as Error).message);
+      setBusy(false);
+    }
+  }
+
+  async function remove() {
+    setBusy(true);
+    try {
+      await api.clearPaycheck();
+      onSaved();
+    } catch (e) {
+      setError((e as Error).message);
+      setBusy(false);
+    }
+  }
+
+  let amountHint: string;
+  if (estimate !== null && hourly) {
+    const tax = income?.tax_pct ? `, minus ${income.tax_pct}% tax` : "";
+    amountHint = `Leave it blank to use about ${moneyIn(estimate, currency)} (${hoursText(worked)} × ${moneyIn(hourly, currency)}${tax}).`;
+  } else if (hourly) {
+    amountHint = "Leave it blank to work it out from your hours and hourly pay.";
+  } else {
+    amountHint = "Add your hourly pay in Settings → Your pay to have it worked out from your hours instead.";
   }
 
   return (
-    <ul className="upcoming">
-      {due.map((rule) => (
-        <li key={rule.id}>
-          <CategoryIcon category={rule.category} hint={rule.description} size={34} />
-          <div className="tx-main">
-            <span className="tx-name">{rule.description}</span>
-            <span className="tx-sub" title={`Next on ${dateShort(rule.next_due)}`}>
-              {when(daysUntil(rule.next_due))} · {FREQUENCIES.find((f) => f.value === rule.frequency)?.label}
-            </span>
-          </div>
-          <span className={`tx-amount num ${rule.kind === "income" ? "amount-income" : ""}`}>
-            {rule.kind === "income" ? "+" : ""}{moneyIn(rule.amount_cents, rule.currency)}
-          </span>
-        </li>
-      ))}
-    </ul>
+    <Sheet title={current ? "Your next paycheck" : "Add your next paycheck"} onClose={onClose}>
+      <form className="form" onSubmit={save}>
+        <label className="field">
+          <span>Pay day</span>
+          <DateInput value={payOn} min={todayIso()} max={oneYearFromToday()} onChange={setPayOn} required />
+        </label>
+        <div className="field-row">
+          <label className="field">
+            <span>Hours worked for it</span>
+            <input type="number" inputMode="decimal" min={0} step="0.25" value={hours}
+                   onChange={(e) => setHours(e.target.value)} placeholder="e.g. 38" />
+          </label>
+          <label className="field">
+            <span>Take-home amount</span>
+            <div className="money-input">
+              <i>{currencySymbol(currency)}</i>
+              <input type="text" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)}
+                     placeholder={estimate !== null ? plain(estimate, currency) : "0.00"} />
+            </div>
+          </label>
+        </div>
+        <p className="hint" style={{ margin: 0 }}>
+          Hours: the time this paycheck pays for. If the pay period isn't over yet, put what you'll have worked by the
+          end. {amountHint}
+        </p>
+        <p className="hint" style={{ margin: 0 }}>
+          The AI uses this in the savings check and when you ask questions, until pay day. It isn't counted as income
+          until you record it.
+        </p>
+        {error && <p className="message error" style={{ margin: 0 }}>{error}</p>}
+        <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+          <button className="btn btn-primary" type="submit" disabled={busy}>{busy ? "Saving…" : "Save"}</button>
+          {current && (
+            <button className="btn" type="button" onClick={remove} disabled={busy}>Remove</button>
+          )}
+        </div>
+      </form>
+    </Sheet>
   );
 }

@@ -60,7 +60,8 @@ export function AiAsk({ online }: { online: boolean }) {
         <div className="ask-empty">
           <p className="hint" style={{ margin: "0 0 10px" }}>
             Ask anything about your spending, income, recurring charges, or net worth. The AI looks up the exact
-            numbers in your data, and you can see every lookup it made.
+            numbers in your data, and you can see every lookup it made. It also knows your next paycheck, if you've
+            added it under Upcoming.
           </p>
           <div className="chips">
             {SUGGESTIONS.map((s) => (
