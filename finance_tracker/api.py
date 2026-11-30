@@ -57,7 +57,8 @@ DELETE /api/goals/{id}               remove one
 POST   /api/ai/savings               the AI on how much you can save (not saved)
 GET    /api/savings/one-offs         big one-time deposits left out of monthly income
 GET    /api/paycheck                 your next paycheck, before it's paid (null if none)
-PUT    /api/paycheck                 set it: pay day, hours worked, amount (blank = from your hours)
+PUT    /api/paycheck                 set it: pay day, hours worked, amount (blank = from your hours),
+                                      and a one-time amount paid with it (a refund, a bonus)
 DELETE /api/paycheck                 clear it
 GET    /api/transfers                moves between your own accounts
 POST   /api/transfers                record one (converts currencies at that day's rate if needed)
@@ -106,6 +107,7 @@ from .analyst import (
     AIError,
     AIUnavailable,
     OllamaClient,
+    fica_exempt,
     focus_facts,
     goal_plan,
     one_off_income,
@@ -284,7 +286,8 @@ class SettingsIn(BaseModel):
     income_hourly: Optional[str] = Field(None, max_length=30, description="pay per hour, e.g. '18.50'")
     income_currency: Optional[str] = Field(None, max_length=3)
     income_hours_per_week: Optional[float] = Field(None, ge=0, le=100)
-    income_tax_pct: Optional[float] = Field(None, ge=0, le=60)
+    income_tax_pct: Optional[float] = Field(None, ge=0, le=60, description="everything taken out, all in")
+    income_fica_exempt: Optional[bool] = Field(None, description="true: no Social Security or Medicare comes out")
 
 
 class PaycheckIn(BaseModel):
@@ -292,6 +295,8 @@ class PaycheckIn(BaseModel):
     hours: Optional[float] = Field(None, description="hours of work it pays for")
     amount: Optional[str] = Field(None, max_length=30, description="take-home, in your pay's currency; "
                                                                     "blank = worked out from hours x hourly pay")
+    extra: Optional[str] = Field(None, max_length=30, description="one-time amount paid with it (a refund, a bonus)")
+    extra_note: str = Field("", max_length=200, description="what the one-time amount is")
 
 
 class GoalIn(BaseModel):
@@ -594,7 +599,9 @@ def create_app(
                 store.set_setting("income_hours_per_week", f"{body.income_hours_per_week:g}")
             if body.income_tax_pct is not None:
                 store.set_setting("income_tax_pct", f"{body.income_tax_pct:g}")
-            if {"income_hourly", "income_hours_per_week", "income_tax_pct"} & body.model_fields_set:
+            if body.income_fica_exempt is not None:
+                store.set_setting("income_fica_exempt", "1" if body.income_fica_exempt else "0")
+            if {"income_hourly", "income_hours_per_week", "income_tax_pct", "income_fica_exempt"} & body.model_fields_set:
                 store.mark_facts_changed()  # the savings check uses your pay
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from None
@@ -1362,7 +1369,9 @@ def create_app(
         try:
             pay_on = parse_date(body.pay_on, today=today(), allow_future=True)
             amount = (body.amount or "").strip()
-            saved = save_paycheck(store, pay_on, body.hours or None, parse_money(amount) if amount else None, today())
+            extra = (body.extra or "").strip()
+            saved = save_paycheck(store, pay_on, body.hours or None, parse_money(amount) if amount else None, today(),
+                                  parse_money(extra) if extra else None, body.extra_note)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from None
         return _paycheck_json(saved, today())
@@ -1773,7 +1782,8 @@ def _income_json(store: Store) -> Dict[str, Any]:
         "hourly_cents": hourly,
         "currency": store.get_setting("income_currency", HOME_CURRENCY),
         "hours_per_week": hours,
-        "tax_pct": tax,
+        "tax_pct": tax,  # everything taken out, all in
+        "fica_exempt": fica_exempt(store),
         "monthly_cents": reports.monthly_pay_cents(hourly, hours, tax) if hourly and hours else None,
     }
 
@@ -1784,7 +1794,10 @@ def _paycheck_json(p: Optional[Paycheck], today: date) -> Optional[Dict[str, Any
     return {
         "pay_on": p.pay_on.isoformat(),
         "days_until": p.days_until(today),
-        "cents": p.cents,  # in ``currency``
+        "cents": p.cents,  # the pay for the hours, in ``currency``
+        "extra_cents": p.extra_cents,  # one-time amount paid with it
+        "extra_note": p.extra_note,
+        "total_cents": p.total_cents,
         "currency": p.currency,
         "estimated": p.estimated,
         "hours": p.hours,

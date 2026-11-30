@@ -26,6 +26,11 @@ const WHOLE = ["TWD", "JPY", "KRW"];
 /** 61240 -> "612.40", for a text field. */
 const plain = (cents: number, currency: string) => (cents / 100).toFixed(WHOLE.includes(currency) ? 0 : 2);
 const hoursText = (hours: number) => `${hours} hour${hours === 1 ? "" : "s"}`;
+/** "612.40" or "1,000" -> cents, for a hint while you type (the server does the real parsing). */
+const typedCents = (text: string) => {
+  const value = Number(text.replace(/[,\s]/g, ""));
+  return text.trim() && Number.isFinite(value) && value > 0 ? Math.round(value * 100) : null;
+};
 
 /** Your next paycheck (if you've added it), then recurring bills and paychecks due in the next 30 days
     (Rocket Money's "Upcoming"). */
@@ -92,12 +97,19 @@ export function Upcoming({ version, onChanged }: { version: number; onChanged: (
       {recording && paycheck && (
         <Sheet title="Record your paycheck" onClose={() => setRecording(false)}>
           <p className="hint" style={{ margin: "0 0 12px" }}>
+            {paycheck.extra_cents > 0 && (
+              <>It includes the one-time {moneyIn(paycheck.extra_cents, paycheck.currency)}
+                {paycheck.extra_note ? ` (${paycheck.extra_note})` : ""}. </>
+            )}
             Change the amount if what came in is different. Once it's saved, the reminder goes away.
           </p>
           <TransactionForm
             version={version}
             start={{
-              kind: "income", description: "Paycheck", amount: plain(paycheck.cents, paycheck.currency),
+              kind: "income",
+              // Say what the extra was, so the AI can tell why this one is bigger.
+              description: paycheck.extra_cents > 0 ? `Paycheck + ${paycheck.extra_note || "one-time amount"}` : "Paycheck",
+              amount: plain(paycheck.total_cents, paycheck.currency),
               currency: paycheck.currency, date: paycheck.pay_on,
             }}
             onSaved={() => {
@@ -121,6 +133,7 @@ function PaycheckRow({ paycheck: p, onEdit, onRecord }: { paycheck: Paycheck; on
     p.days_until < 0 ? `Was due ${dateShort(p.pay_on)}` : when(p.days_until),
     p.hours ? hoursText(p.hours) : null,
     p.estimated ? "estimated" : null,
+    p.extra_cents > 0 ? `includes ${moneyIn(p.extra_cents, p.currency)} ${p.extra_note || "one-time"}` : null,
   ].filter(Boolean).join(" · ");
 
   return (
@@ -141,7 +154,7 @@ function PaycheckRow({ paycheck: p, onEdit, onRecord }: { paycheck: Paycheck; on
         )}
       </div>
       <span className="tx-amount num amount-income">
-        {p.estimated ? "≈ " : ""}+{moneyIn(p.cents, p.currency)}
+        {p.estimated ? "≈ " : ""}+{moneyIn(p.total_cents, p.currency)}
       </span>
     </li>
   );
@@ -155,6 +168,8 @@ function PaycheckSheet({ current, onClose, onSaved }: { current: Paycheck | null
   const [payOn, setPayOn] = useState(current && current.days_until >= 0 ? current.pay_on : "");
   const [hours, setHours] = useState(current?.hours ? String(current.hours) : "");
   const [amount, setAmount] = useState(current && !current.estimated ? plain(current.cents, currency) : "");
+  const [extra, setExtra] = useState(current?.extra_cents ? plain(current.extra_cents, currency) : "");
+  const [extraNote, setExtraNote] = useState(current?.extra_note ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -162,13 +177,20 @@ function PaycheckSheet({ current, onClose, onSaved }: { current: Paycheck | null
   const hourly = income?.currency === currency ? income.hourly_cents : null;
   const worked = Number(hours);
   const estimate = hourly && worked > 0 ? Math.round((hourly * worked * (100 - (income?.tax_pct ?? 0))) / 100) : null;
+  // With a one-time amount: everything that comes in, so you can check it against the payslip.
+  const pay = amount.trim() ? typedCents(amount) : estimate;
+  const extraCents = typedCents(extra);
+  const total = pay !== null && extraCents !== null ? pay + extraCents : null;
 
   async function save(event: FormEvent) {
     event.preventDefault();
     setBusy(true);
     setError(null);
     try {
-      await api.savePaycheck({ pay_on: payOn, hours: hours.trim() ? worked : null, amount: amount.trim() });
+      await api.savePaycheck({
+        pay_on: payOn, hours: hours.trim() ? worked : null, amount: amount.trim(),
+        extra: extra.trim(), extra_note: extra.trim() ? extraNote.trim() : "",
+      });
       onSaved();
     } catch (e) {
       setError((e as Error).message);
@@ -211,7 +233,7 @@ function PaycheckSheet({ current, onClose, onSaved }: { current: Paycheck | null
                    onChange={(e) => setHours(e.target.value)} placeholder="e.g. 38" />
           </label>
           <label className="field">
-            <span>Take-home amount</span>
+            <span>Take-home pay</span>
             <div className="money-input">
               <i>{currencySymbol(currency)}</i>
               <input type="text" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)}
@@ -222,6 +244,26 @@ function PaycheckSheet({ current, onClose, onSaved }: { current: Paycheck | null
         <p className="hint" style={{ margin: 0 }}>
           Hours: the time this paycheck pays for. If the pay period isn't over yet, put what you'll have worked by the
           end. {amountHint}
+        </p>
+        <div className="field-row">
+          <label className="field">
+            <span>Plus a one-time amount</span>
+            <div className="money-input">
+              <i>{currencySymbol(currency)}</i>
+              <input type="text" inputMode="decimal" value={extra} onChange={(e) => setExtra(e.target.value)}
+                     placeholder="optional" />
+            </div>
+          </label>
+          <label className="field">
+            <span>What it is</span>
+            <input type="text" value={extraNote} maxLength={60} onChange={(e) => setExtraNote(e.target.value)}
+                   placeholder="e.g. Tax refund" disabled={!extra.trim()} />
+          </label>
+        </div>
+        <p className="hint" style={{ margin: 0 }}>
+          A refund, bonus or back pay that comes with this paycheck. It's added to what you'll get, but it isn't pay for
+          your hours, so it's left out of your take-home per hour.
+          {total !== null && <> In all: {amount.trim() ? "" : "about "}{moneyIn(total, currency)}.</>}
         </p>
         <p className="hint" style={{ margin: 0 }}>
           The AI uses this in the savings check and when you ask questions, until pay day. It isn't counted as income

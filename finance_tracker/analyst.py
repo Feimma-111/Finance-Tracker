@@ -549,7 +549,9 @@ each goal is on track for its date.
 - Ideas must be specific: aim them at the biggest categories they control or \
 at a cap that's over. Never suggest cutting costs someone else covers.
 - If the facts list the user's next paycheck, you may say when it comes and \
-what their cash will be once it's in. It isn't part of the monthly averages.
+what their cash will be once it's in. It isn't part of the monthly averages. \
+A one-time amount paid with it (a refund, say) won't come again: never count \
+it as monthly income.
 - Don't recommend investments, accounts or financial products.
 - Plain, encouraging language. Address the user as "you". One short sentence per item.
 """
@@ -755,6 +757,13 @@ def holdings_facts(store: Store, service: PriceService, today: date) -> str:
 SAVINGS_MONTHS = 3  # complete months to average over
 
 
+def fica_exempt(store: Store) -> Optional[bool]:
+    """Whether you're exempt from Social Security and Medicare (some workers
+    are, like nonresident students on F-1 and J-1 visas). Their 7.65% is part
+    of the tax % either way: this is so it can be said. None = never set."""
+    return {"1": True, "0": False}.get(store.get_setting("income_fica_exempt", ""))
+
+
 def pay_estimate(store: Store, service: PriceService) -> Optional[Dict[str, Any]]:
     """Your pay from Settings in US cents: hourly, hours a week, tax %, monthly
     take-home and take-home per hour. None if it isn't set (or no rate)."""
@@ -772,6 +781,7 @@ def pay_estimate(store: Store, service: PriceService) -> Optional[Dict[str, Any]
         "hourly": hourly_usd,
         "hours": hours,
         "tax": tax,
+        "fica_exempt": fica_exempt(store),
         "monthly": monthly_pay_cents(hourly_usd, hours, tax),
         # Half a cent rounds up, like everywhere else money is rounded.
         "take_home_hourly": int((Decimal(hourly_usd) * (100 - Decimal(str(tax))) / 100)
@@ -809,9 +819,14 @@ def savings_facts(store: Store, service: PriceService, today: date) -> str:
     estimate = pay["monthly"] if pay else None
     if pay:
         lines.append("")
+        if not pay["tax"]:
+            taken = " (before tax)"
+        else:
+            taken = f", with about {pay['tax']:g}% taken out for taxes"
+            if pay["fica_exempt"]:
+                taken += " (no Social Security or Medicare: you're exempt from those)"
         lines.append(
-            f"Your pay: {format_money(pay['hourly'])} an hour, about {pay['hours']:g} hours a week"
-            + (f", with about {pay['tax']:g}% taken out for taxes" if pay["tax"] else " (before tax)")
+            f"Your pay: {format_money(pay['hourly'])} an hour, about {pay['hours']:g} hours a week{taken}"
             + f". That's about {format_money(estimate)} a month take-home "
               f"({format_money(take_home_hourly)} an hour after tax)."
         )
@@ -939,7 +954,7 @@ def savings_facts(store: Store, service: PriceService, today: date) -> str:
     liquid = value_holdings(cash, service.quote, balances, fx=service.fx_rate)
     cash_line = f"Cash in your accounts right now: {format_money(liquid.total_cents)}"
     if paycheck_line and upcoming and pay_rate:
-        after = liquid.total_cents + to_home_cents(upcoming.cents, pay_rate)
+        after = liquid.total_cents + to_home_cents(upcoming.total_cents, pay_rate)
         cash_line += f" ({format_money(after)} once your next paycheck is in, before any spending until then)"
     lines.append(cash_line + ".")
 

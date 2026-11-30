@@ -402,8 +402,13 @@ best), or from an amount you update yourself. Each goal shows how far along it
 is and, with a date, how much to put aside each month to make it.
 
 **Your pay.** In **Settings → Your pay**, enter your hourly pay, the hours you
-normally work a week, and roughly what's taken out for taxes. The app works out
-your take-home month (hourly × hours × 52 weeks ÷ 12, minus tax).
+normally work a week, and roughly what's taken out. That's in two parts, like a
+payslip: income tax and other deductions (federal income tax, state programs)
+as a %, and Social Security & Medicare, either taken out (7.65%) or exempt (as
+for nonresident students on an F-1 or J-1 visa). The app works out your
+take-home month (hourly × hours × 52 weeks ÷ 12, minus tax), and the AI is told
+when you're exempt. The total is saved as one %, so a total from before the
+split shows as 7.65% for Social Security & Medicare plus the rest.
 
 **AI savings check.** "How much can I save?" gives the model a fact sheet, all
 computed in Python:
@@ -430,8 +435,16 @@ question chat are then told about it, with the numbers worked out in Python:
 hour take-home; at your $18.50 an hour, about 12.9% comes out for taxes and
 other deductions." Numbers the AI quotes from it count as checked.
 
+A one-time amount paid with it, like a refund of taxes that shouldn't have been
+withheld, a bonus, or back pay, goes in **Plus a one-time amount**, with what it
+is. It's added to what you'll get, but it isn't pay for your hours, so it stays
+out of the take-home per hour, and the AI is told it won't come again: "about
+$914.04 … about $599.96 of pay, worked out from 37 hours of work …, plus a
+one-time $314.08 (Social Security and Medicare refund)."
+
 From pay day on, the row asks "Did it come in?". **Record it** opens the usual
-form filled in (Paycheck, the amount, the pay day, an account in its currency),
+form filled in (Paycheck, the amount with any one-time part, the pay day, an
+account in its currency),
 so you can correct the amount to what actually arrived. Saving it clears the
 reminder. After pay day the AI isn't told about it any more, even if you
 haven't recorded it, so it isn't mixed up with income you've recorded. It's stored as a few settings, since there's only ever one
@@ -660,6 +673,7 @@ paused. Stopping a rule keeps the transactions it already created.
 - [x] Savings goals, your pay, and an AI savings check; category suggestions
 - [x] Buying more of an investment: one row per investment, each purchase underneath
 - [x] Your next paycheck and the hours it pays for, as context for the AI
+- [x] Social Security & Medicare exemption in your pay; one-time amounts (refunds, bonuses) on a paycheck
 - [ ] Next: move to an always-on Raspberry Pi ([plan](docs/raspberry-pi.md))
 - [ ] Later: Wake-on-LAN to turn the PC on from the app
 

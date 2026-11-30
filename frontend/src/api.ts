@@ -52,15 +52,19 @@ export interface Income {
   hourly_cents: number | null;
   currency: string;
   hours_per_week: number | null;
-  tax_pct: number;
+  tax_pct: number; // everything taken out, all in
+  fica_exempt: boolean | null; // no Social Security or Medicare comes out; null = never set
   monthly_cents: number | null;
 }
 
-/** Your next paycheck, before it's paid: extra context for the AI. ``cents`` is in ``currency`` (your pay's). */
+/** Your next paycheck, before it's paid: extra context for the AI. Amounts are in ``currency`` (your pay's). */
 export interface Paycheck {
   pay_on: string;
   days_until: number; // negative once pay day has passed
-  cents: number;
+  cents: number; // the pay for the hours
+  extra_cents: number; // one-time amount paid with it (a refund, a bonus); 0 if none
+  extra_note: string; // what that is
+  total_cents: number; // everything that comes in
   currency: string;
   estimated: boolean; // worked out from hours x your hourly pay, not typed in
   hours: number | null;
@@ -482,6 +486,7 @@ export const api = {
       "theme" | "ai_url" | "ai_model" | "covered_categories" | "covered_note" | "covered_income_categories" |
       "display_currency" | "travel_account_id">> & {
       income_hourly?: string; income_currency?: string; income_hours_per_week?: number; income_tax_pct?: number;
+      income_fica_exempt?: boolean;
     },
   ) =>
     request<Settings>("/api/settings", json("PUT", body)),
@@ -561,7 +566,7 @@ export const api = {
   savingsCheck: () => request<SavingsCheck>("/api/ai/savings", { method: "POST" }),
   oneOffDeposits: () => request<Transaction[]>("/api/savings/one-offs"),
   paycheck: () => request<Paycheck | null>("/api/paycheck"),
-  savePaycheck: (body: { pay_on: string; hours: number | null; amount: string }) =>
+  savePaycheck: (body: { pay_on: string; hours: number | null; amount: string; extra: string; extra_note: string }) =>
     request<Paycheck>("/api/paycheck", json("PUT", body)),
   clearPaycheck: () => request<void>("/api/paycheck", { method: "DELETE" }),
   saveCaps: (caps: { category: string; amount: string | null }[], currency: string) =>

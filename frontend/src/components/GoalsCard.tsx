@@ -334,8 +334,9 @@ function SavingsCheckPanel({ status, hasGoals, version }: { status: AsyncState<A
       )}
       {paycheck && paycheck.days_until >= 0 && (
         <p className="hint" style={{ margin: 0 }}>
-          Also using your next paycheck: {paycheck.estimated ? "about " : ""}{moneyIn(paycheck.cents, paycheck.currency)} on{" "}
-          {dateCompact(paycheck.pay_on)}{paycheck.hours ? `, for ${paycheck.hours} hours of work` : ""}.
+          Also using your next paycheck: {paycheck.estimated ? "about " : ""}{moneyIn(paycheck.total_cents, paycheck.currency)} on{" "}
+          {dateCompact(paycheck.pay_on)}{paycheck.hours ? `, for ${paycheck.hours} hours of work` : ""}
+          {paycheck.extra_cents > 0 ? `, with a one-time ${moneyIn(paycheck.extra_cents, paycheck.currency)}` : ""}.
         </p>
       )}
       <OneOffQuestion

@@ -308,6 +308,10 @@ const THEMES: { value: ThemeChoice; label: string }[] = [
   { value: "dark", label: "Dark" },
 ];
 
+/** Social Security (6.2%) and Medicare (1.45%): taken out of most US paychecks. */
+const FICA_PCT = 7.65;
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
 /** Your pay, for the AI savings check: per hour, hours a week, and roughly how much tax comes out. */
 function PaySettings({ settings, onSaved }: { settings: SettingsData; onSaved: (s: SettingsData) => void }) {
   const income = settings.income;
@@ -315,7 +319,16 @@ function PaySettings({ settings, onSaved }: { settings: SettingsData; onSaved: (
   const whole = currency === "TWD" || currency === "JPY" || currency === "KRW";
   const [hourly, setHourly] = useState(income.hourly_cents ? (income.hourly_cents / 100).toFixed(whole ? 0 : 2) : "");
   const [hours, setHours] = useState(income.hours_per_week ? String(income.hours_per_week) : "");
-  const [tax, setTax] = useState(income.tax_pct ? String(income.tax_pct) : "");
+  // What's taken out is saved as one %, shown here as two parts: Social Security and Medicare
+  // (unless you're exempt), and everything else. If you've never said, a total of at least
+  // 7.65% most likely includes them.
+  const withheld = income.fica_exempt === null
+    ? income.tax_pct === 0 || income.tax_pct >= FICA_PCT
+    : !income.fica_exempt;
+  const startOther = withheld ? Math.max(0, round2(income.tax_pct - FICA_PCT)) : income.tax_pct;
+  const [other, setOther] = useState(startOther ? String(startOther) : "");
+  const [ficaExempt, setFicaExempt] = useState(!withheld);
+  const total = round2(Number(other || 0) + (ficaExempt ? 0 : FICA_PCT));
   const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null);
 
   async function save(event: FormEvent) {
@@ -326,7 +339,8 @@ function PaySettings({ settings, onSaved }: { settings: SettingsData; onSaved: (
         income_hourly: hourly.trim(),
         income_currency: currency,
         income_hours_per_week: Number(hours || 0),
-        income_tax_pct: Number(tax || 0),
+        income_tax_pct: total,
+        income_fica_exempt: ficaExempt,
       }));
       setMessage({ text: "Saved.", error: false });
     } catch (e) {
@@ -355,10 +369,25 @@ function PaySettings({ settings, onSaved }: { settings: SettingsData; onSaved: (
             <input type="number" inputMode="decimal" min={0} max={100} step="0.5" value={hours} onChange={(e) => setHours(e.target.value)} placeholder="e.g. 20" />
           </label>
         </div>
-        <label className="field" style={{ maxWidth: 200 }}>
-          <span>Taken out for taxes (%)</span>
-          <input type="number" inputMode="decimal" min={0} max={60} step="0.5" value={tax} onChange={(e) => setTax(e.target.value)} placeholder="optional" />
-        </label>
+        <div className="field-row">
+          <label className="field">
+            <span>Income tax and other (%)</span>
+            <input type="number" inputMode="decimal" min={0} max={ficaExempt ? 60 : 60 - FICA_PCT} step="any"
+                   value={other} onChange={(e) => setOther(e.target.value)} placeholder="e.g. 12" />
+          </label>
+          <label className="field">
+            <span>Social Security & Medicare</span>
+            <select value={ficaExempt ? "exempt" : "taken"} onChange={(e) => setFicaExempt(e.target.value === "exempt")}>
+              <option value="taken">Taken out: {FICA_PCT}%</option>
+              <option value="exempt">Exempt: 0%</option>
+            </select>
+          </label>
+        </div>
+        <span className="hint">
+          {total > 0 && <>About {total}% of your pay comes out in all. </>}
+          Your payslip lists each deduction: federal income tax and any state taxes or programs go in the first box.
+          Some workers are exempt from Social Security and Medicare, like nonresident students on an F-1 or J-1 visa.
+        </span>
         {income.monthly_cents && (
           <span className="hint">
             About {moneyIn(income.monthly_cents, income.currency)} a month take-home (hourly × hours × 52 weeks ÷ 12, minus tax).
