@@ -308,6 +308,7 @@ class GoalIn(BaseModel):
     target_date: Optional[str] = Field(None, description="YYYY-MM-DD; blank = no date")
     account_id: Optional[int] = Field(None, description="progress = this cash account's balance")
     saved: Optional[str] = Field(None, max_length=30, description="saved so far, when no account is linked")
+    color: Optional[str] = Field(None, max_length=20, description="e.g. 'peacock'; blank = pick one / keep it")
 
 
 class GoalOrderIn(BaseModel):
@@ -1316,6 +1317,7 @@ def create_app(
         return {
             "id": goal.id,
             "rank": rank,  # 1 = gets money first
+            "color": goal.color,  # its Google Calendar color name, e.g. "peacock"
             "waiting_for": ahead,  # the goal above it on the same account that has to be reached first
             "name": goal.name,
             "currency": goal.currency,
@@ -1344,6 +1346,7 @@ def create_app(
                 target_date=parse_date(date_text, today=today(), allow_future=True) if date_text else None,
                 account_id=_account_or_400(store, body.account_id),
                 saved_cents=parse_money(saved_text) if saved_text else 0,
+                color=(body.color or "").strip().lower(),
             )
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from None

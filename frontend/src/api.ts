@@ -76,6 +76,7 @@ export interface Paycheck {
 export interface Goal {
   id: number;
   rank: number; // 1 = gets money first
+  color: string; // its Google Calendar color name, e.g. "peacock" (see GOAL_COLORS in GoalsCard)
   waiting_for: string | null; // the goal above it on the same account that has to be reached first
   name: string;
   currency: string;
@@ -98,6 +99,7 @@ export interface GoalInput {
   target_date?: string;
   account_id?: number | null;
   saved?: string;
+  color?: string; // blank: a new goal gets one picked, an edit keeps its own
 }
 export interface SavingsCheck {
   created_at: string;

@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
 from .models import (
+    GOAL_COLORS,
     HOME_CURRENCY,
     AssetType,
     Frequency,
@@ -220,8 +221,21 @@ UPDATE savings_goals SET rank = (
 );
 """
 
+# Version 10: a color per goal. Existing goals get them in rank order, the
+# way new goals do (models.GOAL_COLORS, written out so this never changes).
+SCHEMA_V10 = """
+ALTER TABLE savings_goals ADD COLUMN color TEXT NOT NULL DEFAULT '';
+UPDATE savings_goals SET color = (
+    SELECT CASE (ranked.n - 1) % 8
+        WHEN 0 THEN 'peacock' WHEN 1 THEN 'tangerine' WHEN 2 THEN 'sage' WHEN 3 THEN 'grape'
+        WHEN 4 THEN 'flamingo' WHEN 5 THEN 'blueberry' WHEN 6 THEN 'banana' ELSE 'basil' END
+    FROM (SELECT id, ROW_NUMBER() OVER (ORDER BY rank, id) AS n FROM savings_goals) AS ranked
+    WHERE ranked.id = savings_goals.id
+);
+"""
+
 MIGRATIONS: Tuple[str, ...] = (SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8,
-                               SCHEMA_V9)
+                               SCHEMA_V9, SCHEMA_V10)
 
 # Safety valve: never create more than this many transactions in one catch-up.
 MAX_CATCH_UP = 1000
@@ -1204,12 +1218,12 @@ class Store:
             cursor = self.conn.execute(
                 """
                 INSERT INTO savings_goals (name, target_cents, currency, target_date, account_id, saved_cents,
-                                           created_at, rank)
-                VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(rank), 0) + 1 FROM savings_goals))
+                                           created_at, color, rank)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(rank), 0) + 1 FROM savings_goals))
                 """,
                 (goal.name.strip(), goal.target_cents, goal.currency,
                  goal.target_date.isoformat() if goal.target_date else None, goal.account_id, goal.saved_cents,
-                 _utc_now()),
+                 _utc_now(), goal.color or self._next_goal_color()),
             )
             self._mark_facts_changed()  # the savings check talks about goals
         return cursor.lastrowid  # a new goal goes last in line
@@ -1218,6 +1232,13 @@ class Store:
         """Your goals in the order you ranked them: the first one gets money first."""
         rows = self.conn.execute("SELECT * FROM savings_goals ORDER BY rank, id")
         return [_row_to_goal(row) for row in rows]
+
+    def _next_goal_color(self) -> str:
+        """The first color no goal has yet, in GOAL_COLORS order; once all are
+        taken, they go round again."""
+        taken = [row[0] for row in self.conn.execute("SELECT color FROM savings_goals")]
+        free = [c for c in GOAL_COLORS if c not in taken]
+        return free[0] if free else GOAL_COLORS[len(taken) % len(GOAL_COLORS)]
 
     def rank_goals(self, goal_ids: List[int]) -> None:
         """Put the goals in this order (every goal, each once). Raises ValueError otherwise."""
@@ -1239,12 +1260,12 @@ class Store:
             cursor = self.conn.execute(
                 """
                 UPDATE savings_goals SET name = ?, target_cents = ?, currency = ?, target_date = ?,
-                       account_id = ?, saved_cents = ?
+                       account_id = ?, saved_cents = ?, color = COALESCE(NULLIF(?, ''), color)
                 WHERE id = ?
                 """,
                 (goal.name.strip(), goal.target_cents, goal.currency,
                  goal.target_date.isoformat() if goal.target_date else None, goal.account_id, goal.saved_cents,
-                 goal_id),
+                 goal.color, goal_id),
             )
             self._mark_facts_changed()
         return cursor.rowcount > 0
@@ -1459,6 +1480,7 @@ def _row_to_goal(row: sqlite3.Row) -> SavingsGoal:
         target_date=date.fromisoformat(row["target_date"]) if row["target_date"] else None,
         account_id=row["account_id"],
         saved_cents=row["saved_cents"],
+        color=row["color"],
     )
 
 

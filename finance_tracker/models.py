@@ -227,6 +227,12 @@ class Transfer:
             raise ValueError("pick two different accounts")
 
 
+# A goal's color, by its Google Calendar name, in the order new goals get them
+# (an order checked for telling neighbors apart, colorblind too). The shades
+# are in the frontend's styles.css (--goal-*).
+GOAL_COLORS = ("peacock", "tangerine", "sage", "grape", "flamingo", "blueberry", "banana", "basil")
+
+
 @dataclass(frozen=True)
 class SavingsGoal:
     """Something you're saving for. Progress is a cash account's balance (when
@@ -239,10 +245,13 @@ class SavingsGoal:
     account_id: Optional[int] = None
     saved_cents: int = 0  # in ``currency``; used when no account is linked
     id: Optional[int] = None
+    color: str = ""  # one of GOAL_COLORS; "" = pick one (a new goal) or keep it (an edit)
 
     def __post_init__(self) -> None:
         if not self.name.strip():
             raise ValueError("give the goal a name")
+        if self.color and self.color not in GOAL_COLORS:
+            raise ValueError(f"the color must be one of: {', '.join(GOAL_COLORS)}")
         if self.target_cents <= 0:
             raise ValueError("the goal needs an amount more than zero")
         if self.saved_cents < 0:

@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from "react";
+import { useState, type CSSProperties, type FormEvent } from "react";
 import { api, type AiStatus, type Goal, type SavingsCheck, type Transaction } from "../api";
 import { currencySymbol, dateCompact, displayCurrency, money, moneyIn } from "../format";
 import { useAsync, type AsyncState } from "../hooks";
@@ -14,6 +14,27 @@ import { Sheet } from "./Sheet";
    can save -- all the numbers worked out by the app, described by the model
    on your PC. Money in an account fills the top goal first, then the next one
    using that account, so no dollar counts twice. */
+
+/** Goal colors, by Google Calendar's names, in the order new goals get them (as in models.GOAL_COLORS). */
+const GOAL_COLORS = [
+  { id: "peacock", name: "Peacock" },
+  { id: "tangerine", name: "Tangerine" },
+  { id: "sage", name: "Sage" },
+  { id: "grape", name: "Grape" },
+  { id: "flamingo", name: "Flamingo" },
+  { id: "blueberry", name: "Blueberry" },
+  { id: "banana", name: "Banana" },
+  { id: "basil", name: "Basil" },
+];
+
+/** Sets --goal for everything inside: the bar, the badge, the ladder part. */
+const goalColor = (color: string) => ({ "--goal": `var(--goal-${color})` }) as CSSProperties;
+
+/** What a new goal gets: the first color no goal has, else round again (the server does the same). */
+function nextColor(goals: Goal[]): string {
+  const free = GOAL_COLORS.find((c) => !goals.some((g) => g.color === c.id));
+  return free ? free.id : GOAL_COLORS[goals.length % GOAL_COLORS.length].id;
+}
 
 export function GoalsCard({ version, onChanged, status }: { version: number; onChanged: () => void; status: AsyncState<AiStatus> }) {
   const goals = useAsync(api.goals, [version]);
@@ -77,6 +98,7 @@ export function GoalsCard({ version, onChanged, status }: { version: number; onC
       {editing && (
         <GoalSheet
           goal={editing === "new" ? null : editing}
+          startColor={editing === "new" ? nextColor(list) : editing.color}
           version={version}
           onClose={() => setEditing(null)}
           onSaved={() => {
@@ -103,7 +125,7 @@ function GoalLadder({ goals }: { goals: Goal[] }) {
         aria-label={`${money(saved)} saved of ${money(target)} for all your goals`}>
         {known.map((g) => (
           <span key={g.id} className={`goal-step ${g.left_cents === 0 ? "done" : ""}`}
-            style={{ flexGrow: g.target_cents ?? 0 }}
+            style={{ ...goalColor(g.color), flexGrow: g.target_cents ?? 0 }}
             title={`#${g.rank} ${g.name}: ${money(g.saved_cents ?? 0)} of ${money(g.target_cents ?? 0)}`}>
             <span className="goal-fill" style={{ width: `${(g.share ?? 0) * 100}%` }} />
           </span>
@@ -140,7 +162,7 @@ function GoalRow({ goal, onEdit, onUp, onDown, busy }: {
   if (goal.account_name) source = goal.waiting_for ? `In ${goal.account_name}, after ${goal.waiting_for}` : `In ${goal.account_name}`;
 
   return (
-    <li className="goal-item">
+    <li className="goal-item" style={goalColor(goal.color)} data-color={goal.color}>
       <button type="button" className={`goal ${done ? "done" : ""}`} onClick={onEdit}
         aria-label={`Edit ${goal.name}, number ${goal.rank}`}>
         <span className="goal-icon goal-rank num" aria-hidden="true">{goal.rank}</span>
@@ -175,7 +197,9 @@ function GoalRow({ goal, onEdit, onUp, onDown, busy }: {
   );
 }
 
-function GoalSheet({ goal, version, onClose, onSaved }: { goal: Goal | null; version: number; onClose: () => void; onSaved: () => void }) {
+function GoalSheet({ goal, startColor, version, onClose, onSaved }: {
+  goal: Goal | null; startColor: string; version: number; onClose: () => void; onSaved: () => void;
+}) {
   const accounts = useCashAccounts(version);
   const currency = goal?.currency ?? displayCurrency();
   const whole = currency === "TWD" || currency === "JPY" || currency === "KRW";
@@ -185,6 +209,7 @@ function GoalSheet({ goal, version, onClose, onSaved }: { goal: Goal | null; ver
   const [date, setDate] = useState(goal?.target_date ?? "");
   const [account, setAccount] = useState<number | null>(goal?.account_id ?? null);
   const [saved, setSaved] = useState(goal && !goal.account_id ? amount(goal.saved_set_cents) : "");
+  const [color, setColor] = useState(startColor);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -193,7 +218,7 @@ function GoalSheet({ goal, version, onClose, onSaved }: { goal: Goal | null; ver
     event.preventDefault();
     setBusy(true);
     setError(null);
-    const body = { name, target, currency, target_date: date, account_id: account, saved: account === null ? saved : "" };
+    const body = { name, target, currency, target_date: date, account_id: account, saved: account === null ? saved : "", color };
     try {
       if (goal) await api.updateGoal(goal.id, body);
       else await api.addGoal(body);
@@ -235,6 +260,23 @@ function GoalSheet({ goal, version, onClose, onSaved }: { goal: Goal | null; ver
             <span>By (optional)</span>
             <DateInput value={date} onChange={setDate} min={new Date().toISOString().slice(0, 10)} max="2100-12-31" />
           </label>
+        </div>
+        <div className="field">
+          <span id="goal-color-label">Color</span>
+          <div className="swatches" role="radiogroup" aria-labelledby="goal-color-label">
+            {GOAL_COLORS.map((c) => (
+              <button key={c.id} type="button" role="radio" aria-checked={color === c.id} aria-label={c.name} title={c.name}
+                className={`swatch ${color === c.id ? "on" : ""}`} data-color={c.id} style={goalColor(c.id)}
+                onClick={() => setColor(c.id)}>
+                {color === c.id && (
+                  <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" strokeWidth="2.6"
+                      strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                )}
+              </button>
+            ))}
+          </div>
         </div>
         <label className="field">
           <span>Progress comes from</span>

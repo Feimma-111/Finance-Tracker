@@ -77,6 +77,16 @@
   --tint-lavender: #7986cb;   /* Lavender */
   --tint-purple: #8e24aa;     /* Grape */
   --tint-gray: #616161;       /* Graphite */
+  /* Savings goal colors: the same Calendar hues, with Banana deepened so it reads as a bar
+     (each shade checked for lightness and for telling neighbors apart, colorblind too). */
+  --goal-peacock: #039be5;
+  --goal-tangerine: #f4511e;
+  --goal-sage: #33b679;
+  --goal-grape: #8e24aa;
+  --goal-flamingo: #e67c73;
+  --goal-blueberry: #3f51b5;
+  --goal-banana: #d8a608;
+  --goal-basil: #0b8043;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -106,6 +116,14 @@
     --series-4: #c98500;
     --series-5: #d55181;
     --series-6: #0ca30c;
+    --goal-peacock: #039be5;
+    --goal-tangerine: #f4511e;
+    --goal-sage: #26ae71;
+    --goal-grape: #ab45c8;
+    --goal-flamingo: #d97068;
+    --goal-blueberry: #5a70d7;
+    --goal-banana: #b88d09;
+    --goal-basil: #289052;
     --other: #8e8e93;
     --covered: #48484a;
 
@@ -150,6 +168,14 @@
   --series-4: #c98500;
   --series-5: #d55181;
   --series-6: #0ca30c;
+  --goal-peacock: #039be5;
+  --goal-tangerine: #f4511e;
+  --goal-sage: #26ae71;
+  --goal-grape: #ab45c8;
+  --goal-flamingo: #d97068;
+  --goal-blueberry: #5a70d7;
+  --goal-banana: #b88d09;
+  --goal-basil: #289052;
   --other: #8e8e93;
   --covered: #48484a;
 
@@ -936,13 +962,18 @@ select:focus { box-shadow: inset 0 0 0 2px var(--accent); }
 .goal-top, .goal-bottom { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; font-size: 14px; }
 .goal-bottom { font-size: 13px; color: var(--text-secondary); flex-wrap: wrap; }
 .goal-track { position: relative; height: 10px; border-radius: 5px; background: var(--fill-strong); overflow: hidden; }
-.goal-fill { position: absolute; inset: 0 auto 0 0; border-radius: 5px; background: var(--accent); }
-.goal.done .goal-fill { background: var(--positive); }
+/* --goal is set per goal (its color); a goal's bar, badge and ladder part all use it. */
+.goal-fill { position: absolute; inset: 0 auto 0 0; border-radius: 5px; background: var(--goal, var(--accent)); }
 .goal-item .goal-top { flex-wrap: wrap; row-gap: 2px; } /* narrow: the amount goes under the name */
 .goal-item { display: flex; align-items: center; gap: 2px; }
 .goal-item > .goal { flex: 1; min-width: 0; }
-.goal-rank { font-size: 14px; font-weight: 600; color: var(--accent); }
-.goal.done .goal-rank { color: var(--positive); background: color-mix(in srgb, var(--positive) 16%, transparent); }
+.goal-rank {
+  font-size: 14px; font-weight: 600; color: var(--text-primary);
+  background: color-mix(in srgb, var(--goal, var(--accent)) 24%, transparent);
+  box-shadow: inset 0 0 0 2px var(--goal, var(--accent));
+}
+.goal.done .goal-rank { background: var(--goal, var(--accent)); color: #fff; }
+.goal-item[data-color="banana"] .goal.done .goal-rank { color: #202124; }
 .goal-move { display: grid; gap: 2px; flex: none; }
 .goal-move-btn {
   width: 32px; height: 28px; display: grid; place-items: center; border: none; border-radius: 8px;
@@ -957,7 +988,15 @@ select:focus { box-shadow: inset 0 0 0 2px var(--accent); }
   position: relative; flex-basis: 0; min-width: 8px; border-radius: 4px; background: var(--fill-strong); overflow: hidden;
 }
 .goal-step .goal-fill { border-radius: 0; }
-.goal-step.done .goal-fill { background: var(--positive); }
+/* Color picker: Google Calendar style round swatches. */
+.swatches { display: flex; flex-wrap: wrap; gap: 10px; padding: 4px 2px; }
+.swatch {
+  width: 30px; height: 30px; border-radius: 50%; border: none; display: grid; place-items: center;
+  background: var(--goal); color: #fff; cursor: pointer; transition: box-shadow 0.15s;
+}
+.swatch[data-color="banana"] { color: #202124; }
+.swatch:hover { box-shadow: 0 0 0 2px var(--surface-1), 0 0 0 4px var(--fill-strong); }
+.swatch.on { box-shadow: 0 0 0 2px var(--surface-1), 0 0 0 4px var(--goal); }
 .savings-check { display: grid; gap: 10px; margin-top: 12px; padding-top: 16px; border-top: 1px solid var(--border); }
 .suggested { color: var(--accent); }
 .setting-subhead { margin: 6px 0 0; font-size: 15px; font-weight: 500; }

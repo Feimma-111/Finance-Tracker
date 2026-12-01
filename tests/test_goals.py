@@ -190,6 +190,28 @@ class RankingTests(unittest.TestCase):
         self.store.rank_goals([self.bike, self.trip])
         self.assertEqual([g.name for g in self.store.goals()], ["Bike", "Japan trip"])
 
+    def test_each_goal_gets_its_own_color(self):
+        s = self.store
+        self.assertEqual([g.color for g in s.goals()], ["peacock", "tangerine", "sage"])  # in order, as added
+        # Editing a goal keeps its color unless a new one is picked.
+        s.update_goal(self.trip, SavingsGoal("Japan trip", 70000, account_id=self.savings))
+        self.assertEqual(s.get_goal(self.trip).color, "peacock")
+        s.update_goal(self.trip, SavingsGoal("Japan trip", 70000, account_id=self.savings, color="banana"))
+        self.assertEqual(s.get_goal(self.trip).color, "banana")
+        # A new goal gets the first color nobody has (peacock is free again); ranking doesn't repaint anyone.
+        s.rank_goals([self.bike, self.laptop, self.trip])
+        car = s.add_goal(SavingsGoal("Car", 500000))
+        self.assertEqual([(g.name, g.color) for g in s.goals()],
+                         [("Bike", "sage"), ("Laptop", "tangerine"), ("Japan trip", "banana"), ("Car", "peacock")])
+        # Once every color is taken, they go round again.
+        for n in range(4):
+            s.add_goal(SavingsGoal(f"Goal {n}", 1000))
+        self.assertEqual(len({g.color for g in s.goals()}), 8)
+        self.assertEqual(s.get_goal(s.add_goal(SavingsGoal("Ninth", 1000))).color, "peacock")  # from the start
+        with self.assertRaisesRegex(ValueError, "the color must be one of"):
+            SavingsGoal("X", 100, color="mauve")
+        self.assertIsNotNone(car)
+
     def test_upgrading_keeps_the_order_they_were_shown_in(self):
         with tempfile.TemporaryDirectory() as folder:
             path = os.path.join(folder, "finance.db")
@@ -205,6 +227,8 @@ class RankingTests(unittest.TestCase):
             try:
                 # Soonest date first, goals without one last: how the list looked before ranking.
                 self.assertEqual([g.name for g in store.goals()], ["Japan", "Laptop", "Someday"])
+                # ...and get colors in that order, like new goals do.
+                self.assertEqual([g.color for g in store.goals()], ["peacock", "tangerine", "sage"])
                 store.add_goal(SavingsGoal("Bike", 50000))
                 self.assertEqual(store.goals()[-1].name, "Bike")
             finally:
@@ -261,7 +285,14 @@ class GoalApiTests(unittest.TestCase):
                                                           "saved": "16000", "target_date": "2027-01-22"}).json()
         self.assertEqual((moved["saved_cents"], moved["target_date"]), (50000, "2027-01-22"))
         listed = c.get("/api/goals").json()
-        self.assertEqual([(g["name"], g["rank"]) for g in listed], [("Japan trip", 1), ("Laptop", 2)])  # as added
+        self.assertEqual([(g["name"], g["rank"], g["color"]) for g in listed],
+                         [("Japan trip", 1, "peacock"), ("Laptop", 2, "tangerine")])  # as added
+        repainted = c.put(f"/api/goals/{trip['id']}", json={"name": "Japan trip", "target": "1,500", "color": "Grape",
+                                                            "account_id": savings["id"],
+                                                            "target_date": "2027-05-22"}).json()
+        self.assertEqual(repainted["color"], "grape")
+        self.assertEqual(c.put(f"/api/goals/{trip['id']}", json={"name": "Japan trip", "target": "1,500",
+                                                                 "color": "mauve"}).status_code, 400)
 
         # Rank the laptop first.
         ranked = c.put("/api/goals/order", json={"ids": [laptop["id"], trip["id"]]}).json()
