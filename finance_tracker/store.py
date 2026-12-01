@@ -207,7 +207,21 @@ CREATE TABLE savings_goals (
 );
 """
 
-MIGRATIONS: Tuple[str, ...] = (SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8)
+# Version 9: goals in the order you rank them. Money in an account goes to the
+# top goal first, so two goals never count the same dollars. Existing goals
+# keep the order they were shown in (soonest date first).
+SCHEMA_V9 = """
+ALTER TABLE savings_goals ADD COLUMN rank INTEGER NOT NULL DEFAULT 0;
+UPDATE savings_goals SET rank = (
+    SELECT ranked.n FROM (
+        SELECT id, ROW_NUMBER() OVER (ORDER BY target_date IS NULL, target_date, id) AS n FROM savings_goals
+    ) AS ranked
+    WHERE ranked.id = savings_goals.id
+);
+"""
+
+MIGRATIONS: Tuple[str, ...] = (SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8,
+                               SCHEMA_V9)
 
 # Safety valve: never create more than this many transactions in one catch-up.
 MAX_CATCH_UP = 1000
@@ -1190,21 +1204,31 @@ class Store:
             cursor = self.conn.execute(
                 """
                 INSERT INTO savings_goals (name, target_cents, currency, target_date, account_id, saved_cents,
-                                           created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                                           created_at, rank)
+                VALUES (?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(rank), 0) + 1 FROM savings_goals))
                 """,
                 (goal.name.strip(), goal.target_cents, goal.currency,
                  goal.target_date.isoformat() if goal.target_date else None, goal.account_id, goal.saved_cents,
                  _utc_now()),
             )
             self._mark_facts_changed()  # the savings check talks about goals
-        return cursor.lastrowid
+        return cursor.lastrowid  # a new goal goes last in line
 
     def goals(self) -> List[SavingsGoal]:
-        rows = self.conn.execute(
-            "SELECT * FROM savings_goals ORDER BY target_date IS NULL, target_date, id"
-        )
+        """Your goals in the order you ranked them: the first one gets money first."""
+        rows = self.conn.execute("SELECT * FROM savings_goals ORDER BY rank, id")
         return [_row_to_goal(row) for row in rows]
+
+    def rank_goals(self, goal_ids: List[int]) -> None:
+        """Put the goals in this order (every goal, each once). Raises ValueError otherwise."""
+        current = [row[0] for row in self.conn.execute("SELECT id FROM savings_goals")]
+        if sorted(goal_ids) != sorted(current):
+            raise ValueError("list every goal once, in the order you want them")
+        with self.conn:
+            self.conn.executemany(
+                "UPDATE savings_goals SET rank = ? WHERE id = ?", [(n, goal_id) for n, goal_id in enumerate(goal_ids, 1)]
+            )
+            self._mark_facts_changed()  # which goal gets money first changed
 
     def get_goal(self, goal_id: int) -> Optional[SavingsGoal]:
         row = self.conn.execute("SELECT * FROM savings_goals WHERE id = ?", (goal_id,)).fetchone()

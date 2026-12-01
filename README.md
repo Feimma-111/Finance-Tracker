@@ -274,6 +274,7 @@ Every endpoint except `/api/auth/...` requires a signed-in session.
 | GET | `/api/portfolio?period=` | investment gains since buying, over 1W–All, and today, plus the chart; each purchase and each investment (purchases grouped) |
 | GET | `/api/categories/suggest?description=` | the category you've used before for a description |
 | GET / POST | `/api/goals` | savings goals with progress and what each needs per month / add one |
+| PUT | `/api/goals/order` | rank them: every goal's id, top first |
 | PUT / DELETE | `/api/goals/{id}` | change / remove one |
 | POST | `/api/ai/savings` | how much you can save and whether goals are on track (not saved) |
 | GET / PUT / DELETE | `/api/paycheck` | your next paycheck before it's paid (null if none) / set it / clear it |
@@ -397,9 +398,19 @@ $200.00 monthly cap, over by $60.91"), and so does the monthly review.
 
 **Goals.** On the Home screen, **Savings goals → Add goal** takes a name, an
 amount (in your display currency), and an optional date. Progress comes from a
-linked cash account's balance (a savings account just for the goal works
-best), or from an amount you update yourself. Each goal shows how far along it
-is and, with a date, how much to put aside each month to make it.
+linked cash account's balance, or from an amount you update yourself. Each goal
+shows how far along it is and, with a date, how much to put aside each month to
+make it.
+
+**Ranked, so no dollar counts twice.** Goals are numbered in the order you rank
+them (new ones go last; move them with the arrows). When several goals use the
+same account, its balance fills them like a waterfall: the top one gets money
+up to its amount, and only what's beyond that moves on to the next. A goal that
+gets nothing yet says which one it's waiting for ("In Savings, after Concert").
+A bar above the list shows all the goals as one: a part per goal, as wide as the
+goal is big, in rank order, with the total saved and what's next up. The AI
+savings check is told the ranking too. Goals from before ranking keep the order
+they were shown in (soonest date first; schema v9).
 
 **Your pay.** In **Settings → Your pay**, enter your hourly pay, the hours you
 normally work a week, and roughly what's taken out. That's in two parts, like a
@@ -674,6 +685,7 @@ paused. Stopping a rule keeps the transactions it already created.
 - [x] Buying more of an investment: one row per investment, each purchase underneath
 - [x] Your next paycheck and the hours it pays for, as context for the AI
 - [x] Social Security & Medicare exemption in your pay; one-time amounts (refunds, bonuses) on a paycheck
+- [x] Ranked savings goals: an account's money fills the top goal first, shown as one bar
 - [ ] Next: move to an always-on Raspberry Pi ([plan](docs/raspberry-pi.md))
 - [ ] Later: Wake-on-LAN to turn the PC on from the app
 

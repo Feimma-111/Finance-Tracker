@@ -52,6 +52,7 @@ GET    /api/caps?month=              monthly spending caps and how much of each 
 PUT    /api/caps                     set or remove caps
 GET    /api/goals                    savings goals with progress and what each needs per month
 POST   /api/goals                    add one
+PUT    /api/goals/order              rank them: every id, top first (money goes to the top one first)
 PUT    /api/goals/{id}               change one
 DELETE /api/goals/{id}               remove one
 POST   /api/ai/savings               the AI on how much you can save (not saved)
@@ -109,7 +110,7 @@ from .analyst import (
     OllamaClient,
     fica_exempt,
     focus_facts,
-    goal_plan,
+    goal_plans,
     one_off_income,
     pay_estimate,
     holdings_facts,
@@ -117,6 +118,7 @@ from .analyst import (
     normalize_url,
     pick_model,
     savings_facts,
+    waiting_for,
 )
 from .assistant import ask
 from .models import (
@@ -306,6 +308,10 @@ class GoalIn(BaseModel):
     target_date: Optional[str] = Field(None, description="YYYY-MM-DD; blank = no date")
     account_id: Optional[int] = Field(None, description="progress = this cash account's balance")
     saved: Optional[str] = Field(None, max_length=30, description="saved so far, when no account is linked")
+
+
+class GoalOrderIn(BaseModel):
+    ids: List[int] = Field(max_length=200, description="every goal's id, top-ranked first")
 
 
 class CapIn(BaseModel):
@@ -1290,14 +1296,27 @@ def create_app(
 
     # ---------------------------------------------------- savings goals
 
-    def goal_json(store: Store, goal: SavingsGoal) -> Dict[str, Any]:
+    def goals_json(store: Store) -> List[Dict[str, Any]]:
+        """Every goal in rank order. An account's balance is shared out by rank
+        (the top goal fills first), so it's worked out for all of them at once."""
         service = price_service(store)
         cash = [h for h in store.holdings() if h.asset_type is AssetType.CASH]
         balances = portfolio.account_balances(cash, store.account_changes(today()))
-        plan = goal_plan(store, service, goal, balances, today())
+        goals = store.goals()
+        plans = goal_plans(store, service, goals, balances, today())
+        return [goal_json(store, goal, plan, ahead, rank)
+                for rank, (goal, plan, ahead) in enumerate(zip(goals, plans, waiting_for(goals, plans)), 1)]
+
+    def one_goal_json(store: Store, goal_id: int) -> Dict[str, Any]:
+        return next(g for g in goals_json(store) if g["id"] == goal_id)
+
+    def goal_json(store: Store, goal: SavingsGoal, plan: Optional[reports.GoalPlan], ahead: Optional[str],
+                  rank: int) -> Dict[str, Any]:
         account = store.get_holding(goal.account_id) if goal.account_id is not None else None
         return {
             "id": goal.id,
+            "rank": rank,  # 1 = gets money first
+            "waiting_for": ahead,  # the goal above it on the same account that has to be reached first
             "name": goal.name,
             "currency": goal.currency,
             "target_set_cents": goal.target_cents,  # as set, in ``currency``
@@ -1331,19 +1350,28 @@ def create_app(
 
     @app.get("/api/goals")
     def list_goals(store: Store = Depends(get_store)) -> List[Dict[str, Any]]:
-        return [goal_json(store, g) for g in store.goals()]
+        return goals_json(store)
 
     @app.post("/api/goals", status_code=201)
     def add_goal(body: GoalIn, store: Store = Depends(get_store)) -> Dict[str, Any]:
         goal_id = store.add_goal(build_goal(store, body))
-        return goal_json(store, store.get_goal(goal_id))
+        return one_goal_json(store, goal_id)
+
+    # Before /api/goals/{goal_id}, so "order" isn't taken for an id.
+    @app.put("/api/goals/order")
+    def rank_goals(body: GoalOrderIn, store: Store = Depends(get_store)) -> List[Dict[str, Any]]:
+        try:
+            store.rank_goals(body.ids)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+        return goals_json(store)
 
     @app.put("/api/goals/{goal_id}")
     def update_goal(goal_id: int, body: GoalIn, store: Store = Depends(get_store)) -> Dict[str, Any]:
         if store.get_goal(goal_id) is None:
             raise HTTPException(404, f"no goal with id {goal_id}")
         store.update_goal(goal_id, build_goal(store, body))
-        return goal_json(store, store.get_goal(goal_id))
+        return one_goal_json(store, goal_id)
 
     @app.delete("/api/goals/{goal_id}", status_code=204)
     def delete_goal(goal_id: int, store: Store = Depends(get_store)) -> Response:

@@ -8,15 +8,35 @@ import { DateInput } from "./DateInput";
 import { FollowUpChat } from "./FollowUpChat";
 import { Sheet } from "./Sheet";
 
-/* Savings goals ("Japan trip, $1,500 by June"), each with what it needs per
-   month, plus the AI's savings check: from your pay, recorded income, the
-   spending you control and your goals, how much you can save -- all the
-   numbers worked out by the app, described by the model on your PC. */
+/* Savings goals ("Japan trip, $1,500 by June"), in the order you rank them,
+   each with what it needs per month, plus the AI's savings check: from your
+   pay, recorded income, the spending you control and your goals, how much you
+   can save -- all the numbers worked out by the app, described by the model
+   on your PC. Money in an account fills the top goal first, then the next one
+   using that account, so no dollar counts twice. */
 
 export function GoalsCard({ version, onChanged, status }: { version: number; onChanged: () => void; status: AsyncState<AiStatus> }) {
   const goals = useAsync(api.goals, [version]);
   const [editing, setEditing] = useState<Goal | "new" | null>(null);
+  const [moving, setMoving] = useState(false);
+  const [moveError, setMoveError] = useState<string | null>(null);
   const list = goals.data ?? [];
+
+  /** Swap a goal with the one above (-1) or below (+1) it. */
+  async function move(index: number, step: -1 | 1) {
+    const ids = list.map((g) => g.id);
+    [ids[index], ids[index + step]] = [ids[index + step], ids[index]];
+    setMoving(true);
+    setMoveError(null);
+    try {
+      await api.rankGoals(ids);
+      onChanged();
+    } catch (e) {
+      setMoveError((e as Error).message);
+    } finally {
+      setMoving(false);
+    }
+  }
 
   return (
     <section className={`card ${goals.loading && goals.data ? "refreshing" : ""}`} style={{ marginTop: 16 }}>
@@ -31,12 +51,27 @@ export function GoalsCard({ version, onChanged, status }: { version: number; onC
           put aside each month.
         </p>
       )}
+      {list.length > 1 && <GoalLadder goals={list} />}
       {list.length > 0 && (
         <ul className="goal-list">
-          {list.map((goal) => (
-            <GoalRow key={goal.id} goal={goal} onEdit={() => setEditing(goal)} />
+          {list.map((goal, i) => (
+            <GoalRow
+              key={goal.id}
+              goal={goal}
+              onEdit={() => setEditing(goal)}
+              onUp={i > 0 ? () => move(i, -1) : undefined}
+              onDown={i < list.length - 1 ? () => move(i, 1) : undefined}
+              busy={moving}
+            />
           ))}
         </ul>
+      )}
+      {moveError && <p className="message error" style={{ margin: 0 }}>{moveError}</p>}
+      {list.length > 1 && (
+        <p className="hint" style={{ margin: "0 0 4px" }}>
+          Money in an account goes to your top goal first. Once that one is reached, the rest moves on to the next goal
+          using the same account. Use the arrows to change the order.
+        </p>
       )}
       <SavingsCheckPanel status={status} hasGoals={list.length > 0} version={version} />
       {editing && (
@@ -54,7 +89,44 @@ export function GoalsCard({ version, onChanged, status }: { version: number; onC
   );
 }
 
-function GoalRow({ goal, onEdit }: { goal: Goal; onEdit: () => void }) {
+/** All your goals as one bar, in rank order: each part is as wide as the goal is big, and fills as it's saved. */
+function GoalLadder({ goals }: { goals: Goal[] }) {
+  const known = goals.filter((g) => g.target_cents !== null);
+  const target = known.reduce((sum, g) => sum + (g.target_cents ?? 0), 0);
+  const saved = known.reduce((sum, g) => sum + (g.saved_cents ?? 0), 0);
+  const next = goals.find((g) => g.left_cents !== null && g.left_cents > 0);
+  if (!target) return null;
+
+  return (
+    <div className="goal-ladder">
+      <div className="goal-ladder-bar" role="img"
+        aria-label={`${money(saved)} saved of ${money(target)} for all your goals`}>
+        {known.map((g) => (
+          <span key={g.id} className={`goal-step ${g.left_cents === 0 ? "done" : ""}`}
+            style={{ flexGrow: g.target_cents ?? 0 }}
+            title={`#${g.rank} ${g.name}: ${money(g.saved_cents ?? 0)} of ${money(g.target_cents ?? 0)}`}>
+            <span className="goal-fill" style={{ width: `${(g.share ?? 0) * 100}%` }} />
+          </span>
+        ))}
+      </div>
+      <div className="goal-bottom">
+        <span><strong className="num">{money(saved)}</strong> <span className="subtle">of {money(target)} for all your goals</span></span>
+        <span>{next ? <>Next up: <strong>{next.name}</strong>, {money(next.left_cents ?? 0)} to go</> : "All reached. Nice work!"}</span>
+      </div>
+    </div>
+  );
+}
+
+const Chevron = ({ up }: { up: boolean }) => (
+  <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
+    <path d={up ? "M6 15l6-6 6 6" : "M6 9l6 6 6-6"} fill="none" stroke="currentColor" strokeWidth="2.4"
+      strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+
+function GoalRow({ goal, onEdit, onUp, onDown, busy }: {
+  goal: Goal; onEdit: () => void; onUp?: () => void; onDown?: () => void; busy: boolean;
+}) {
   const done = goal.left_cents === 0;
   const share = goal.share ?? 0;
   let plan: string;
@@ -64,10 +136,14 @@ function GoalRow({ goal, onEdit }: { goal: Goal; onEdit: () => void }) {
   else if (goal.months_left !== null && goal.months_left <= 0) plan = `${money(goal.left_cents ?? 0)} to go · the date has passed`;
   else plan = `${money(goal.per_month_cents ?? 0)} a month to reach it by ${dateCompact(goal.target_date)}`;
 
+  let source = "Set aside by hand";
+  if (goal.account_name) source = goal.waiting_for ? `In ${goal.account_name}, after ${goal.waiting_for}` : `In ${goal.account_name}`;
+
   return (
-    <li>
-      <button type="button" className={`goal ${done ? "done" : ""}`} onClick={onEdit} aria-label={`Edit ${goal.name}`}>
-        <span className="goal-icon" aria-hidden="true">{done ? "🎉" : "🎯"}</span>
+    <li className="goal-item">
+      <button type="button" className={`goal ${done ? "done" : ""}`} onClick={onEdit}
+        aria-label={`Edit ${goal.name}, number ${goal.rank}`}>
+        <span className="goal-icon goal-rank num" aria-hidden="true">{goal.rank}</span>
         <span className="goal-main">
           <span className="goal-top">
             <strong>{goal.name}</strong>
@@ -83,10 +159,18 @@ function GoalRow({ goal, onEdit }: { goal: Goal; onEdit: () => void }) {
           </span>
           <span className="goal-bottom">
             <span>{plan}</span>
-            <span className="subtle">{goal.account_name ? `In ${goal.account_name}` : "Set aside by hand"}</span>
+            <span className="subtle">{source}</span>
           </span>
         </span>
       </button>
+      {(onUp || onDown) && (
+        <span className="goal-move">
+          <button type="button" className="goal-move-btn" onClick={onUp} disabled={!onUp || busy}
+            aria-label={`Move ${goal.name} up`}><Chevron up /></button>
+          <button type="button" className="goal-move-btn" onClick={onDown} disabled={!onDown || busy}
+            aria-label={`Move ${goal.name} down`}><Chevron up={false} /></button>
+        </span>
+      )}
     </li>
   );
 }
@@ -163,7 +247,7 @@ function GoalSheet({ goal, version, onClose, onSaved }: { goal: Goal | null; ver
           <span className="hint">
             {account === null
               ? "Update it whenever you put more aside."
-              : "A savings account just for this works best: its balance is your progress."}
+              : "Its balance is your progress. If other goals use this account too, the higher-ranked one fills first, so no dollar counts twice."}
           </span>
         </label>
         {account === null && (

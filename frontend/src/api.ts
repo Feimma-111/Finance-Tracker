@@ -75,6 +75,8 @@ export interface Paycheck {
 /** A savings goal. Amounts are USD cents unless they say "set" (as entered, in ``currency``). */
 export interface Goal {
   id: number;
+  rank: number; // 1 = gets money first
+  waiting_for: string | null; // the goal above it on the same account that has to be reached first
   name: string;
   currency: string;
   target_set_cents: number;
@@ -562,6 +564,8 @@ export const api = {
   goals: () => request<Goal[]>("/api/goals"),
   addGoal: (body: GoalInput) => request<Goal>("/api/goals", json("POST", body)),
   updateGoal: (id: number, body: GoalInput) => request<Goal>(`/api/goals/${id}`, json("PUT", body)),
+  /** Every goal's id, top-ranked first. */
+  rankGoals: (ids: number[]) => request<Goal[]>("/api/goals/order", json("PUT", { ids })),
   deleteGoal: (id: number) => request<void>(`/api/goals/${id}`, { method: "DELETE" }),
   savingsCheck: () => request<SavingsCheck>("/api/ai/savings", { method: "POST" }),
   oneOffDeposits: () => request<Transaction[]>("/api/savings/one-offs"),

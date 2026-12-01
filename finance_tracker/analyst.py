@@ -35,6 +35,7 @@ from .models import (
     AssetType,
     Frequency,
     Kind,
+    SavingsGoal,
     format_amount,
     format_money,
     month_of,
@@ -964,21 +965,25 @@ def savings_facts(store: Store, service: PriceService, today: date) -> str:
     if not goals:
         lines.append("No savings goals set yet.")
     else:
-        lines.append("Savings goals:")
+        lines.append("Savings goals, in the order the user ranked them. Money in an account goes to the "
+                     "higher-ranked goal first, so no dollar counts toward two goals:")
         needed = 0
-        for goal in goals:
-            plan = goal_plan(store, service, goal, balances, today)
+        plans = goal_plans(store, service, goals, balances, today)
+        for rank, (goal, plan, ahead) in enumerate(zip(goals, plans, waiting_for(goals, plans)), 1):
             if plan is None:
-                lines.append(f"- {goal.name}: no exchange rate for {goal.currency} right now")
+                lines.append(f"- #{rank} {goal.name}: no exchange rate for {goal.currency} right now")
                 continue
             # Still to go first: that's the number a goal is about (small models
             # mixed up "saved" and "needed" when saved came first).
             if plan.left_cents == 0:
-                line = f"- {goal.name}: reached (saved {format_money(plan.saved_cents)} of {format_money(plan.target_cents)})"
+                line = (f"- #{rank} {goal.name}: reached (saved {format_money(plan.saved_cents)} of "
+                        f"{format_money(plan.target_cents)})")
             else:
-                line = (f"- {goal.name}: {format_money(plan.left_cents)} still to go "
+                line = (f"- #{rank} {goal.name}: {format_money(plan.left_cents)} still to go "
                         f"(saved {format_money(plan.saved_cents)} of {format_money(plan.target_cents)} so far, "
                         f"{plan.share * 100:.0f}%)")
+                if ahead:
+                    line += f"; its account goes to {ahead} first"
                 if goal.target_date:
                     line += f"; to reach it by {goal.target_date:%b} {goal.target_date.day}, {goal.target_date.year}"
                     if plan.per_month_cents:
@@ -1002,20 +1007,46 @@ def savings_facts(store: Store, service: PriceService, today: date) -> str:
     return "\n".join(lines)
 
 
-def goal_plan(store: Store, service: PriceService, goal: Any, balances: Dict[int, int], today: date) -> Optional[GoalPlan]:
-    """A goal in US dollars. Progress is the linked account's balance (in its
-    currency) or the amount saved (in the goal's currency)."""
-    try:
-        target = to_home_cents(goal.target_cents, service.fx_rate(goal.currency))
-        if goal.account_id is not None and goal.account_id in balances:
-            account = store.get_holding(goal.account_id)
-            saved = to_home_cents(balances[goal.account_id], service.fx_rate(account.currency))
-        else:
-            saved = to_home_cents(goal.saved_cents, service.fx_rate(goal.currency))
-    except PriceUnavailable:
-        return None
-    # An account can hold more than one goal's worth; progress stops at the target.
-    return GoalPlan(goal.name, target, min(max(saved, 0), target), goal.target_date, today)
+def goal_plans(store: Store, service: PriceService, goals: List[SavingsGoal], balances: Dict[int, int],
+               today: date) -> List[Optional[GoalPlan]]:
+    """Each goal in US dollars, for ``goals`` in rank order (None where an
+    exchange rate is missing). Progress is the amount you entered, or the
+    balance of the linked account, shared out like a waterfall: the top goal
+    using that account fills first, up to its amount; only what's beyond it
+    goes on to the next one. So no dollar counts toward two goals."""
+    unclaimed: Dict[int, int] = {}  # account id -> US cents no goal above has taken
+    plans: List[Optional[GoalPlan]] = []
+    for goal in goals:
+        try:
+            target = to_home_cents(goal.target_cents, service.fx_rate(goal.currency))
+            if goal.account_id is not None and goal.account_id in balances:
+                if goal.account_id not in unclaimed:
+                    account = store.get_holding(goal.account_id)
+                    usd = to_home_cents(balances[goal.account_id], service.fx_rate(account.currency))
+                    unclaimed[goal.account_id] = max(usd, 0)
+                saved = min(unclaimed[goal.account_id], target)
+                unclaimed[goal.account_id] -= saved
+            else:
+                saved = min(max(to_home_cents(goal.saved_cents, service.fx_rate(goal.currency)), 0), target)
+        except PriceUnavailable:
+            plans.append(None)
+            continue
+        plans.append(GoalPlan(goal.name, target, saved, goal.target_date, today))
+    return plans
+
+
+def waiting_for(goals: List[SavingsGoal], plans: List[Optional[GoalPlan]]) -> List[Optional[str]]:
+    """For each goal, the higher-ranked goal it's waiting on: the first one
+    above it that uses the same account and isn't reached yet. Until that one
+    is, this one gets nothing from the account. None if it isn't waiting."""
+    waiting: List[Optional[str]] = []
+    for i, goal in enumerate(goals):
+        ahead = None
+        if goal.account_id is not None:
+            ahead = next((g.name for g, p in zip(goals[:i], plans[:i])
+                          if g.account_id == goal.account_id and p is not None and p.left_cents > 0), None)
+        waiting.append(ahead)
+    return waiting
 
 
 # ---------------------------------------------------------------- Ollama

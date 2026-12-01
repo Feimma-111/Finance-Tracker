@@ -1,15 +1,16 @@
 """Savings goals, your pay, and the AI's savings check."""
 
 import os
+import sqlite3
 import tempfile
 import unittest
 from datetime import date
 
-from finance_tracker.analyst import Review, savings_facts
+from finance_tracker.analyst import Review, goal_plans, savings_facts, waiting_for
 from finance_tracker.models import AssetType, Holding, Kind, SavingsGoal, Transaction
 from finance_tracker.prices import PriceService
 from finance_tracker.reports import GoalPlan, monthly_pay_cents
-from finance_tracker.store import Store
+from finance_tracker.store import MIGRATIONS, Store
 
 try:
     from fastapi.testclient import TestClient
@@ -71,9 +72,9 @@ class SavingsFactsTests(unittest.TestCase):
         self.assertIn("- From recorded income: $1,100.00 on average", facts)
         self.assertIn("- From your pay estimate: $1,091.10", facts)
         self.assertIn("Cash in your accounts right now: $600.00.", facts)
-        self.assertIn("- Japan trip: $900.00 still to go (saved $600.00 of $1,500.00 so far, 40%); to reach it by "
+        self.assertIn("- #1 Japan trip: $900.00 still to go (saved $600.00 of $1,500.00 so far, 40%); to reach it by "
                       "May 22, 2027, put aside $151.35 a month (about 8.8 hours of work a month)", facts)
-        self.assertIn("- Laptop: $1,000.00 still to go (saved $200.00 of $1,200.00 so far, 17%); no date set", facts)
+        self.assertIn("- #2 Laptop: $1,000.00 still to go (saved $200.00 of $1,200.00 so far, 17%); no date set", facts)
         self.assertIn("Goals with dates need $151.35 a month together: 14% of what's left over each month, "
                       "so they fit.", facts)
 
@@ -119,6 +120,15 @@ class SavingsFactsTests(unittest.TestCase):
         self.assertIn("Best estimate (from your pay estimate): you spend about $101.78 a month more than you earn, "
                       "so nothing is left over to save from income right now", facts)
 
+    def test_goals_sharing_an_account_dont_count_the_same_money(self):
+        s = self.store
+        savings = s.goals()[0].account_id  # $600 in Savings, for the Japan trip
+        s.add_goal(SavingsGoal("Concert", 30000, account_id=savings))
+        facts = savings_facts(s, PriceService(s, FakeProvider({})), TODAY)
+        # All $600 goes to #1; the concert gets nothing until the trip is reached.
+        self.assertIn("- #3 Concert: $300.00 still to go (saved $0.00 of $300.00 so far, 0%); its account goes to "
+                      "Japan trip first; no date set", facts)
+
     def test_goals_that_dont_fit(self):
         self.store.add_goal(SavingsGoal("Car", 1200000, target_date=date(2027, 5, 22)))  # $2,017 a month
         facts = savings_facts(self.store, PriceService(self.store, FakeProvider({})), TODAY)
@@ -129,6 +139,76 @@ class SavingsFactsTests(unittest.TestCase):
         facts = savings_facts(self.store, PriceService(self.store, FakeProvider({})), TODAY)
         self.assertIn("Your hourly pay isn't set in Settings", facts)
         self.assertNotIn("hours of work", facts)
+
+
+class RankingTests(unittest.TestCase):
+    """Goals in the order you rank them, and an account's money shared out down that order."""
+
+    def setUp(self):
+        self.store = Store(":memory:")
+        s = self.store
+        self.savings = s.add_holding(Holding(AssetType.CASH, "Savings", manual_value_cents=100000, balance_as_of=TODAY))
+        self.trip = s.add_goal(SavingsGoal("Japan trip", 60000, account_id=self.savings))
+        self.laptop = s.add_goal(SavingsGoal("Laptop", 80000, account_id=self.savings))
+        self.bike = s.add_goal(SavingsGoal("Bike", 50000, saved_cents=10000))  # set aside by hand
+
+    def tearDown(self):
+        self.store.close()
+
+    def progress(self):
+        s = self.store
+        goals = s.goals()
+        plans = goal_plans(s, PriceService(s, FakeProvider({})), goals, {self.savings: 100000}, TODAY)
+        return [(g.name, p.saved_cents, ahead) for g, p, ahead in zip(goals, plans, waiting_for(goals, plans))]
+
+    def test_new_goals_go_last(self):
+        self.assertEqual([g.id for g in self.store.goals()], [self.trip, self.laptop, self.bike])
+
+    def test_money_fills_the_top_goal_first(self):
+        # $1,000 in Savings: $600 reaches the trip, the other $400 goes to the laptop.
+        self.assertEqual(self.progress(), [("Japan trip", 60000, None), ("Laptop", 40000, None), ("Bike", 10000, None)])
+
+    def test_ranking_changes_who_gets_it(self):
+        self.store.rank_goals([self.laptop, self.bike, self.trip])
+        # The laptop's $800 comes first now; the trip gets the $200 beyond it.
+        self.assertEqual(self.progress(), [("Laptop", 80000, None), ("Bike", 10000, None), ("Japan trip", 20000, None)])
+
+    def test_a_goal_waits_for_the_one_above_it(self):
+        s = self.store
+        s.update_goal(self.trip, SavingsGoal("Japan trip", 150000, account_id=self.savings))  # more than Savings has
+        self.assertEqual(self.progress(), [("Japan trip", 100000, None), ("Laptop", 0, "Japan trip"),
+                                           ("Bike", 10000, None)])
+        # Ranking doesn't change when a goal is edited.
+        self.assertEqual([g.id for g in s.goals()], [self.trip, self.laptop, self.bike])
+
+    def test_the_order_has_to_list_every_goal_once(self):
+        for bad in ([self.trip, self.laptop], [self.trip, self.laptop, self.bike, self.bike],
+                    [self.trip, self.laptop, 999]):
+            with self.assertRaisesRegex(ValueError, "every goal once"):
+                self.store.rank_goals(bad)
+        self.store.delete_goal(self.laptop)
+        self.store.rank_goals([self.bike, self.trip])
+        self.assertEqual([g.name for g in self.store.goals()], ["Bike", "Japan trip"])
+
+    def test_upgrading_keeps_the_order_they_were_shown_in(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "finance.db")
+            conn = sqlite3.connect(path)
+            for version, script in enumerate(MIGRATIONS[:8], start=1):
+                conn.executescript(f"BEGIN;\n{script}\nPRAGMA user_version = {version};\nCOMMIT;")
+            for name, when in [("Someday", None), ("Laptop", "2027-03-01"), ("Japan", "2027-01-15")]:
+                conn.execute("INSERT INTO savings_goals (name, target_cents, target_date, created_at) "
+                             "VALUES (?, 100000, ?, '2026-11-01')", (name, when))
+            conn.commit()
+            conn.close()
+            store = Store(path)
+            try:
+                # Soonest date first, goals without one last: how the list looked before ranking.
+                self.assertEqual([g.name for g in store.goals()], ["Japan", "Laptop", "Someday"])
+                store.add_goal(SavingsGoal("Bike", 50000))
+                self.assertEqual(store.goals()[-1].name, "Bike")
+            finally:
+                store.close()
 
 
 class FakeAI:
@@ -180,7 +260,23 @@ class GoalApiTests(unittest.TestCase):
         moved = c.put(f"/api/goals/{laptop['id']}", json={"name": "Laptop", "target": "32000", "currency": "TWD",
                                                           "saved": "16000", "target_date": "2027-01-22"}).json()
         self.assertEqual((moved["saved_cents"], moved["target_date"]), (50000, "2027-01-22"))
-        self.assertEqual([g["name"] for g in c.get("/api/goals").json()], ["Laptop", "Japan trip"])  # soonest first
+        listed = c.get("/api/goals").json()
+        self.assertEqual([(g["name"], g["rank"]) for g in listed], [("Japan trip", 1), ("Laptop", 2)])  # as added
+
+        # Rank the laptop first.
+        ranked = c.put("/api/goals/order", json={"ids": [laptop["id"], trip["id"]]}).json()
+        self.assertEqual([(g["name"], g["rank"]) for g in ranked], [("Laptop", 1), ("Japan trip", 2)])
+        self.assertEqual(c.get("/api/goals").json(), ranked)
+        for bad in [[laptop["id"]], [laptop["id"], laptop["id"]], [laptop["id"], trip["id"], 999]]:
+            self.assertEqual(c.put("/api/goals/order", json={"ids": bad}).status_code, 400, bad)
+
+        # A second goal on Savings waits until the trip, above it, is reached.
+        concert = c.post("/api/goals", json={"name": "Concert", "target": "100", "account_id": savings["id"]}).json()
+        self.assertEqual((concert["rank"], concert["saved_cents"], concert["waiting_for"]), (3, 0, "Japan trip"))
+        ranked = c.put("/api/goals/order", json={"ids": [concert["id"], laptop["id"], trip["id"]]}).json()
+        self.assertEqual([(g["name"], g["saved_cents"], g["waiting_for"]) for g in ranked],
+                         [("Concert", 10000, None), ("Laptop", 50000, None), ("Japan trip", 30000, None)])
+        c.delete(f"/api/goals/{concert['id']}")
 
         for bad in [{"name": "", "target": "5"}, {"name": "X", "target": "0"}, {"name": "X", "target": "5", "currency": "XYZ"},
                     {"name": "X", "target": "5", "account_id": 999}]:
