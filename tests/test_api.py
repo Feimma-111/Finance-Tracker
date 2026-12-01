@@ -415,3 +415,30 @@ class AccountsAndPortfolioTests(unittest.TestCase):
         cleared = c.patch(f"/api/holdings/{apple['id']}", json={"avg_price": "", "bought_on": ""}).json()
         self.assertEqual((cleared["cost_basis_cents"], cleared["bought_on"]), (None, None))
         self.assertIsNone(c.get("/api/portfolio").json()["total"])
+
+
+@unittest.skipIf(TestClient is None, "install requirements.txt to test the web API")
+class WebsiteCachingTests(unittest.TestCase):
+    """After an update, the browser must get the new page (and the new styles it points to)."""
+
+    def test_the_page_is_checked_every_time_and_hashed_files_are_kept(self):
+        with tempfile.TemporaryDirectory() as folder:
+            site = os.path.join(folder, "dist")
+            os.makedirs(os.path.join(site, "assets"))
+            with open(os.path.join(site, "index.html"), "w") as f:
+                f.write('<link rel="stylesheet" href="/assets/index-abc123.css">')
+            with open(os.path.join(site, "assets", "index-abc123.css"), "w") as f:
+                f.write(".swatch { width: 12px; }")
+            with open(os.path.join(site, "manifest.webmanifest"), "w") as f:
+                f.write("{}")
+            app = create_app(os.path.join(folder, "finance.db"), provider=FakeProvider({}),
+                             today=lambda: TODAY, static_dir=site)
+            with TestClient(app) as c:
+                page = c.get("/")
+                self.assertEqual((page.status_code, page.headers["cache-control"]), (200, "no-cache"))
+                again = c.get("/", headers={"If-None-Match": page.headers["etag"]})
+                self.assertEqual((again.status_code, again.headers["cache-control"]), (304, "no-cache"))
+                self.assertEqual(c.get("/manifest.webmanifest").headers["cache-control"], "no-cache")
+                styles = c.get("/assets/index-abc123.css")
+                self.assertEqual(styles.headers["cache-control"], "public, max-age=31536000, immutable")
+                self.assertNotIn("cache-control", c.get("/assets/missing.css").headers)  # 404s aren't kept

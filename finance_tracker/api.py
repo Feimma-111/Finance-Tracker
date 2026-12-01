@@ -1650,9 +1650,24 @@ def create_app(
     # Mounted last so every /api route above takes priority.
     mimetypes.add_type("application/manifest+json", ".webmanifest")  # for "Add to Home screen"
     if static_dir is not None and Path(static_dir).is_dir():
-        app.mount("/", StaticFiles(directory=str(static_dir), html=True), name="frontend")
+        app.mount("/", _Website(directory=str(static_dir), html=True), name="frontend")
 
     return app
+
+
+class _Website(StaticFiles):
+    """The built website, with caching that can't go stale. Vite puts a hash
+    of each file's contents in its name under assets/, so those are kept for a
+    year. Everything else -- index.html above all -- is checked on every visit
+    (cheap: the ETag usually says "unchanged"). Without that, a browser can keep
+    showing an old page, and the old styles it points to, after an update."""
+
+    async def get_response(self, path: str, scope: Any) -> Response:
+        response = await super().get_response(path, scope)
+        if response.status_code in (200, 304):
+            hashed = path.replace("\\", "/").startswith("assets/")
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable" if hashed else "no-cache"
+        return response
 
 
 def create_default_app() -> FastAPI:

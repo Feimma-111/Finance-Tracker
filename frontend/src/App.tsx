@@ -4,6 +4,7 @@ import { useCashAccounts } from "./components/AccountField";
 import { TransactionForm } from "./components/forms";
 import { PasscodeScreen } from "./components/Passcode";
 import { Sheet } from "./components/Sheet";
+import { UpdateNotice } from "./components/UpdateNotice";
 import { currencySymbol, displayCurrency, displayRate, setDisplayCurrency } from "./format";
 import { applyTheme, useAsync, type ThemeChoice } from "./hooks";
 import { TabIcons } from "./icons";
@@ -208,6 +209,7 @@ function MainApp() {
           />
         )}
       </main>
+      <UpdateNotice />
 
       {/* Phones: an iOS-style tab bar replaces the top navigation. */}
       <nav className="tabbar" aria-label="Main">

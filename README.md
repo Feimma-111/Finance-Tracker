@@ -53,6 +53,13 @@ Or double-click **Finance Tracker.command** in Finder. It starts the server
 and opens your browser, with the server's output in a Terminal window; close the
 window to stop it.
 
+**After an update**, an open tab shows "There's a new version of the app" with a
+**Reload** button (it checks when you come back to the tab, and every 10 minutes;
+it never reloads on its own, so a half-filled form isn't lost). The page itself
+is sent with `Cache-Control: no-cache`, so a browser always checks for a newer
+one; the files under `assets/` have a hash of their contents in their names, so
+they're kept for a year.
+
 One-time setup, from the project folder. You need a stable Python 3.15 from
 python.org: the big download button, not an "a", "b" or "rc" pre-release. After
 installing it, run **Install Certificates.command** in `/Applications/Python 3.15/`
