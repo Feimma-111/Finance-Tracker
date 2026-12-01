@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- The Mac app's icon: the web app's $ (frontend/public/icon-512.png) on a
+       macOS-style rounded square, 824 of 1024 with a soft shadow, so it sits
+       right next to other Dock icons. deploy/make-mac-app.sh turns it into
+       the app's .icns. -->
+  <defs>
+    <linearGradient id="blue" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4fa6ff"/>
+      <stop offset="1" stop-color="#0a74f5"/>
+    </linearGradient>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#000" flood-opacity="0.28"/>
+    </filter>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#blue)" filter="url(#shadow)"/>
+  <!-- The $, drawn on a 512 grid like the web icon, scaled onto the 824 square. -->
+  <g transform="translate(100 100) scale(1.609375)" fill="none" stroke="#fff" stroke-width="46"
+     stroke-linecap="round" stroke-linejoin="round">
+    <path d="M312 166 A62 62 0 1 0 256 254 A62 62 0 1 1 200 342"/>
+    <path d="M256 96 V128 M256 380 V414"/>
+  </g>
+</svg>

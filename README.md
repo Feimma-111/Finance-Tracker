@@ -31,9 +31,27 @@ it lives in a file on your own machine.
 
 ## Web dashboard
 
-**Easiest:** double-click **Finance Tracker.command** in Finder. It starts the server
-and opens your browser. Close the Terminal window to stop it. You can drag it to the
-Dock.
+**Easiest: the Mac app.** Build it once from the project folder:
+
+```bash
+deploy/make-mac-app.sh
+```
+
+That makes **Finance Tracker.app** (with the $ icon) next to this README. Open it
+like any app: it starts the server if it isn't running, opens the dashboard in
+your browser, and stays in the Dock. Click the Dock icon to reopen the dashboard,
+and quit it (⌘Q) to stop the server. The server's output goes to
+`~/Library/Logs/Finance Tracker.log`. The first time, macOS asks whether it may
+use your Documents folder (the project is there): allow it. Drag the app to the
+Dock to keep it, or add it in **System Settings → General → Login Items** to have
+it start when you log in (handy for your phone). Rebuild it if you move the project
+folder. It's made with tools that come with macOS (`deploy/mac-app.applescript`
+is what it does, `deploy/mac-icon.svg` its icon), and it isn't in git: it has this
+folder's path inside.
+
+Or double-click **Finance Tracker.command** in Finder. It starts the server
+and opens your browser, with the server's output in a Terminal window; close the
+window to stop it.
 
 One-time setup, from the project folder. You need a stable Python 3.15 from
 python.org: the big download button, not an "a", "b" or "rc" pre-release. After
@@ -691,6 +709,7 @@ paused. Stopping a rule keeps the transactions it already created.
 - [x] Your next paycheck and the hours it pays for, as context for the AI
 - [x] Social Security & Medicare exemption in your pay; one-time amounts (refunds, bonuses) on a paycheck
 - [x] Ranked savings goals: an account's money fills the top goal first, shown as one bar, a color per goal
+- [x] A Mac app with the $ icon (`deploy/make-mac-app.sh`), instead of the .command file
 - [ ] Next: move to an always-on Raspberry Pi ([plan](docs/raspberry-pi.md))
 - [ ] Later: Wake-on-LAN to turn the PC on from the app
 
