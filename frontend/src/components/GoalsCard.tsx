@@ -263,10 +263,10 @@ function GoalSheet({ goal, startColor, version, onClose, onSaved }: {
         </div>
         <div className="field">
           <span id="goal-color-label">Color</span>
-          <div className="swatches" role="radiogroup" aria-labelledby="goal-color-label">
+          <div className="color-swatches" role="radiogroup" aria-labelledby="goal-color-label">
             {GOAL_COLORS.map((c) => (
               <button key={c.id} type="button" role="radio" aria-checked={color === c.id} aria-label={c.name} title={c.name}
-                className={`swatch ${color === c.id ? "on" : ""}`} data-color={c.id} style={goalColor(c.id)}
+                className={`color-swatch ${color === c.id ? "on" : ""}`} data-color={c.id} style={goalColor(c.id)}
                 onClick={() => setColor(c.id)}>
                 {color === c.id && (
                   <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
