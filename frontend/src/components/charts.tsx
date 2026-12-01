@@ -14,7 +14,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import type { KeyboardEvent } from "react";
+import { useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { CategoryReport, MonthRow, NetWorth, Pace, PurchaseReport, Snapshot } from "../api";
 import { CategoryIcon } from "../icons";
 import { assetMeta, axisWidth, dateLabel, dateShort, money, moneyAxis, monthLabel, monthShort, percent, seriesVar } from "../format";
@@ -431,6 +431,27 @@ export interface Slice {
   select?: string[]; // categories to tick when this slice (or its legend row) is clicked
 }
 
+/** The donut's hole is about 115px across (64% of a 180px ring); keep the total
+    inside it with some room to spare, so a long one ("NT$1,234,567") never runs
+    into the colored ring. Normal size when it fits, smaller (down to 11px) when not. */
+const HOLE_TEXT_WIDTH = 96;
+const CENTER_FONT = 17;
+
+function FitInHole({ text }: { text: string }) {
+  const ref = useRef<HTMLElement>(null);
+  const [size, setSize] = useState(CENTER_FONT);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.style.fontSize = `${CENTER_FONT}px`; // measure at full size
+    const width = el.getBoundingClientRect().width;
+    const fitted = width > HOLE_TEXT_WIDTH ? Math.max(11, Math.floor((CENTER_FONT * HOLE_TEXT_WIDTH) / width)) : CENTER_FONT;
+    el.style.fontSize = `${fitted}px`;
+    setSize(fitted);
+  }, [text]);
+  return <strong ref={ref} style={{ fontSize: size }}>{text}</strong>;
+}
+
 export function Donut({
   slices,
   centerLabel,
@@ -490,7 +511,7 @@ export function Donut({
         </ResponsiveContainer>
         <div className="donut-center" aria-hidden="true">
           <span className="subtle">{centerLabel}</span>
-          <strong>{money(total)}</strong>
+          <FitInHole text={money(total)} />
         </div>
       </div>
       <ul className="legend">
