@@ -22,7 +22,7 @@ from decimal import Decimal
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from .models import HOME_CURRENCY, Frequency, Kind, format_amount, format_money, month_of, shift_month, to_home_cents
-from .paycheck import describe_paycheck, next_paycheck
+from .paycheck import describe_pay_schedule, describe_paycheck, next_paycheck
 from .store import Store
 
 MAX_TOOL_ROUNDS = 6
@@ -388,8 +388,15 @@ def upcoming_paycheck(store: Store, today: date) -> Optional[str]:
     return describe_paycheck(paycheck, today, rate)
 
 
-def system_prompt(store: Store, today: date, paycheck: Optional[str] = None) -> str:
-    """``paycheck`` is ``upcoming_paycheck``'s line: money on its way that no tool can see."""
+def pay_schedule_line(store: Store, today: date) -> Optional[str]:
+    """How often you're paid, and each paycheck's take-home, as one line (None if not set)."""
+    currency = store.get_setting("income_currency", HOME_CURRENCY)
+    return describe_pay_schedule(store, today, store.fx_rate(currency, today))
+
+
+def system_prompt(store: Store, today: date, paycheck: Optional[str] = None, pay: Optional[str] = None) -> str:
+    """``paycheck`` is ``upcoming_paycheck``'s line: money on its way that no tool can see.
+    ``pay`` is ``pay_schedule_line``'s: how often the user is paid."""
     earliest = store.first_transaction_date()
     covered, note = store.covered_categories()
     covered_rule = (
@@ -401,12 +408,16 @@ def system_prompt(store: Store, today: date, paycheck: Optional[str] = None) -> 
         f"\n- The user told the app about their next paycheck. {paycheck} No tool includes it, "
         "so quote these numbers exactly when it matters (\"before my next paycheck\", hours worked)."
     ) if paycheck else ""
+    pay_rule = (
+        f"\n- How the user is paid: {pay} The tools total by month; when budgeting or saving comes up, "
+        "think per paycheck, and remember a month with an extra paycheck shows more income."
+    ) if pay else ""
     return SYSTEM_PROMPT.format(
         today=today.isoformat(), weekday=f"{today:%A}", month=month_of(today), year=today.year,
         last_month=shift_month(month_of(today), -1),
         first=earliest.isoformat() if earliest else "today (no data yet)",
         covered=covered_rule,
-        paycheck=paycheck_rule,
+        paycheck=pay_rule + paycheck_rule,
     )
 
 
@@ -433,7 +444,8 @@ def ask(
     """
     tools = Tools(store, today)
     paycheck = upcoming_paycheck(store, today)
-    messages: List[Dict[str, Any]] = [{"role": "system", "content": system_prompt(store, today, paycheck)}]
+    pay = pay_schedule_line(store, today)
+    messages: List[Dict[str, Any]] = [{"role": "system", "content": system_prompt(store, today, paycheck, pay)}]
     if context:
         messages.append({"role": "system", "content": CONTEXT_PROMPT.format(context=context)})
     for turn in list(history)[-MAX_HISTORY_MESSAGES:]:
@@ -450,7 +462,7 @@ def ask(
             if not answer:
                 break
             # The paycheck's numbers were worked out by the app too, so they count as checked.
-            checked = "\n".join(text for text in (context, paycheck) if text)
+            checked = "\n".join(text for text in (context, paycheck, pay) if text)
             return {"answer": answer, "steps": steps,
                     "unverified": unverified_numbers(answer, steps, extra=checked)}
         messages.append({"role": "assistant", "content": reply.get("content") or "", "tool_calls": calls})

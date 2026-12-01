@@ -23,6 +23,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from typing import Optional
 
 from .models import HOME_CURRENCY, format_amount, format_money, to_home_cents
+from .reports import PAY_SCHEDULES, paycheck_pay_cents, upcoming_paydays
 from .store import Store
 
 MAX_DAYS_AHEAD = 366
@@ -185,3 +186,59 @@ def describe_paycheck(paycheck: Optional[Paycheck], today: date, rate: Optional[
             text += (f"; at your {money(p.hourly_cents or 0)} an hour, about {p.deducted_pct:g}% comes out "
                      f"for taxes and other deductions")
     return text + ". It hasn't been paid yet, so it isn't in your recorded income."
+
+
+# ------------------------------------------------------------ how often you're paid
+
+
+def pay_schedule(store: Store) -> Optional[str]:
+    """How often you're paid ("biweekly", ...; see reports.PAY_SCHEDULES), or None if not set."""
+    value = store.get_setting("income_pay_schedule", "")
+    return value if value in PAY_SCHEDULES else None
+
+
+def paycheck_take_home(store: Store) -> Optional[int]:
+    """Take-home per paycheck from your pay in Settings, in your pay's currency
+    (None without a schedule, an hourly rate or hours)."""
+    schedule = pay_schedule(store)
+    hourly = int(store.get_setting("income_hourly_cents", "0") or 0)
+    hours = float(store.get_setting("income_hours_per_week", "0") or 0)
+    if not (schedule and hourly and hours):
+        return None
+    tax = float(store.get_setting("income_tax_pct", "0") or 0)
+    return paycheck_pay_cents(hourly, hours, schedule, tax)
+
+
+def next_payday(store: Store, today: date) -> Optional[date]:
+    """The next paycheck's day, if you entered one and it hasn't passed."""
+    paycheck = next_paycheck(store)
+    return paycheck.pay_on if paycheck and paycheck.pay_on >= today else None
+
+
+def describe_pay_schedule(store: Store, today: date, rate: Optional[float] = None) -> Optional[str]:
+    """How often you're paid and what each paycheck is, as a line for the AI
+    (None if it isn't set). ``rate``: units of your pay's currency per US dollar."""
+    schedule = pay_schedule(store)
+    if schedule is None:
+        return None
+    per_year, words = PAY_SCHEDULES[schedule]
+    text = f"You're paid {words}, {per_year} paychecks a year"
+    take_home = paycheck_take_home(store)
+    if take_home:
+        currency = store.get_setting("income_currency", HOME_CURRENCY)
+        amount = format_amount(take_home, currency)
+        if currency != HOME_CURRENCY and rate:
+            amount += f" (about {format_money(to_home_cents(take_home, rate))})"
+        text += f": about {amount} take-home per paycheck, from your pay in Settings"
+    text += "."
+    if schedule == "biweekly":
+        text += (" Most months have two paychecks, but two months a year have three, so monthly totals go up "
+                 "and down; per-paycheck numbers are steadier.")
+    elif schedule == "weekly":
+        text += " Months have four or five paychecks, so monthly totals go up and down; per-paycheck numbers are steadier."
+    payday = next_payday(store, today)
+    days = upcoming_paydays(schedule, payday) if payday else []
+    if days:
+        listed = [f"{d:%b} {d.day}" for d in days]
+        text += f" Paydays coming up: {', '.join(listed[:-1])} and {listed[-1]}."
+    return text

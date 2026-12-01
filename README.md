@@ -444,6 +444,16 @@ take-home month (hourly × hours × 52 weeks ÷ 12, minus tax), and the AI is to
 when you're exempt. The total is saved as one %, so a total from before the
 split shows as 7.65% for Social Security & Medicare plus the rest.
 
+**How often you're paid.** Also in **Settings → Your pay**: every two weeks,
+twice a month, every week or once a month. Paid every two weeks, most months
+have two paychecks but two a year have three, so monthly income swings; with
+this set, the AI thinks in paychecks. The savings check is told your take-home
+per paycheck, what's left over from each one, and what each goal needs from
+each paycheck (counting the paydays before its date exactly when your next
+paycheck is entered, every two weeks from it). The next few paydays are listed
+too, and question chats are told the same. Goal rows on the Home screen show
+"$116.67 a paycheck to reach it by Mar 1 (6 paychecks, $236.74 a month)".
+
 **AI savings check.** "How much can I save?" gives the model a fact sheet, all
 computed in Python:
 
@@ -710,6 +720,7 @@ paused. Stopping a rule keeps the transactions it already created.
 - [x] Social Security & Medicare exemption in your pay; one-time amounts (refunds, bonuses) on a paycheck
 - [x] Ranked savings goals: an account's money fills the top goal first, shown as one bar, a color per goal
 - [x] A Mac app with the $ icon (`deploy/make-mac-app.sh`), instead of the .command file
+- [x] How often you're paid: the AI plans per paycheck, and goals show what they need from each one
 - [ ] Next: move to an always-on Raspberry Pi ([plan](docs/raspberry-pi.md))
 - [ ] Later: Wake-on-LAN to turn the PC on from the app
 

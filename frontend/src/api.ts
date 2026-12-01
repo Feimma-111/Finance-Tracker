@@ -47,6 +47,8 @@ export interface Settings {
   income: Income;
 }
 
+export type PaySchedule = "biweekly" | "semimonthly" | "weekly" | "monthly";
+
 /** Your pay, for the savings check. monthly_cents is take-home, in ``currency``. */
 export interface Income {
   hourly_cents: number | null;
@@ -54,6 +56,8 @@ export interface Income {
   hours_per_week: number | null;
   tax_pct: number; // everything taken out, all in
   fica_exempt: boolean | null; // no Social Security or Medicare comes out; null = never set
+  pay_schedule: PaySchedule | null; // how often you're paid; null = not set
+  per_paycheck_cents: number | null; // take-home per paycheck, in ``currency``
   monthly_cents: number | null;
 }
 
@@ -91,6 +95,8 @@ export interface Goal {
   share: number | null;
   per_month_cents: number | null; // to reach it by its date
   months_left: number | null;
+  per_paycheck_cents: number | null; // from each paycheck, when you've said how often you're paid
+  paychecks_left: number | null; // paychecks before its date
 }
 export interface GoalInput {
   name: string;
@@ -490,7 +496,7 @@ export const api = {
       "theme" | "ai_url" | "ai_model" | "covered_categories" | "covered_note" | "covered_income_categories" |
       "display_currency" | "travel_account_id">> & {
       income_hourly?: string; income_currency?: string; income_hours_per_week?: number; income_tax_pct?: number;
-      income_fica_exempt?: boolean;
+      income_fica_exempt?: boolean; income_pay_schedule?: PaySchedule | "";
     },
   ) =>
     request<Settings>("/api/settings", json("PUT", body)),

@@ -42,10 +42,19 @@ from .models import (
     shift_month,
     to_home_cents,
 )
-from .paycheck import describe_paycheck, next_paycheck
+from .paycheck import describe_pay_schedule, describe_paycheck, next_payday, next_paycheck, pay_schedule
 from .portfolio import Return, account_balances, close_on, combine, holding_returns, period_start, position_key
 from .prices import PriceService, PriceUnavailable
-from .reports import GoalPlan, cap_statuses, group_purchases, month_share, monthly_pay_cents, value_holdings
+from .reports import (
+    PAY_SCHEDULES,
+    GoalPlan,
+    cap_statuses,
+    goal_per_paycheck,
+    group_purchases,
+    month_share,
+    monthly_pay_cents,
+    value_holdings,
+)
 from .store import Store
 
 BASELINE_MONTHS = 6
@@ -547,6 +556,9 @@ Rules:
 exactly as written. Never do arithmetic or produce a number that isn't in the facts.
 - Say how much the user can realistically put aside each month, and whether \
 each goal is on track for its date.
+- If the facts say how often the user is paid, think in paychecks, not \
+months: lead with what's left over from each paycheck and what each goal needs \
+from each paycheck. Monthly totals swing when a month has an extra paycheck.
 - Ideas must be specific: aim them at the biggest categories they control or \
 at a cap that's over. Never suggest cutting costs someone else covers.
 - If the facts list the user's next paycheck, you may say when it comes and \
@@ -560,14 +572,17 @@ it as monthly income.
 SAVINGS_SCHEMA: Dict[str, Any] = {
     "type": "object",
     "properties": {
-        "headline": {"type": "string", "description": "One short sentence: how much you can save each month, and whether that's enough."},
+        "headline": {"type": "string", "description": "One short sentence: how much you can save (per paycheck if the facts say how often "
+                       "the user is paid, else each month), and whether that's enough."},
         "can_save": {
             "type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 2,
-            "description": "What's typically left over each month, from the income and spending facts.",
+            "description": "What's typically left over (per paycheck when the facts give it, and each month), "
+                           "from the income and spending facts.",
         },
         "goals": {
             "type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 3,
-            "description": "Each goal: what it needs per month (and in hours of work) and whether that fits.",
+            "description": "Each goal: what it needs per paycheck or per month (and in hours of work) and "
+                           "whether that fits.",
         },
         "ideas": {
             "type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 3,
@@ -811,7 +826,8 @@ def one_off_income(store: Store, today: date, monthly_pay: Optional[int]) -> Lis
 def savings_facts(store: Store, service: PriceService, today: date) -> str:
     """Everything the savings check is told: pay, income and spending you
     control (averaged over recent complete months), what's left over, liquid
-    cash, and what each goal needs per month -- all computed here."""
+    cash, and what each goal needs per month -- all computed here. When you've
+    said how often you're paid, the same per paycheck too."""
     lines: List[str] = [_month_header(month_of(today), today)]
 
     # ---- pay you told the app about
@@ -834,6 +850,17 @@ def savings_facts(store: Store, service: PriceService, today: date) -> str:
     if estimate is None:
         lines.append("")
         lines.append("Your hourly pay isn't set in Settings, so only recorded income is used.")
+
+    # ---- how often you're paid: then what's left over and goals are per paycheck too
+    schedule = pay_schedule(store)
+    per_year = PAY_SCHEDULES[schedule][0] if schedule else None
+    payday = next_payday(store, today)
+    if schedule:
+        try:
+            income_rate: Optional[float] = service.fx_rate(store.get_setting("income_currency", HOME_CURRENCY))
+        except PriceUnavailable:
+            income_rate = None
+        lines.append(describe_pay_schedule(store, today, income_rate) or "")
 
     # ---- the next paycheck, if you entered one on the Home screen (not a transaction yet)
     upcoming = next_paycheck(store)
@@ -902,10 +929,15 @@ def savings_facts(store: Store, service: PriceService, today: date) -> str:
         source = "your pay estimate" if estimate is not None else "recorded income"
         if best > 0:
             lines.append(f"Best estimate (from {source}): about {format_money(best)} left over to save each month.")
+            if per_year:
+                lines.append(f"Per paycheck: about {format_money(round(best * 12 / per_year))} left over to save "
+                             f"from each one.")
         else:
             lines.append(f"Best estimate (from {source}): you spend about {format_money(-best)} a month more than "
                          f"you earn, so nothing is left over to save from income right now; the difference comes "
                          f"out of your cash.")
+            if per_year:
+                lines.append(f"Per paycheck: about {format_money(round(-best * 12 / per_year))} short each time.")
         totals: Dict[str, int] = {}
         for row in controlled_rows:
             for n, c in row.items():
@@ -968,6 +1000,7 @@ def savings_facts(store: Store, service: PriceService, today: date) -> str:
         lines.append("Savings goals, in the order the user ranked them. Money in an account goes to the "
                      "higher-ranked goal first, so no dollar counts toward two goals:")
         needed = 0
+        needed_per_check = 0
         plans = goal_plans(store, service, goals, balances, today)
         for rank, (goal, plan, ahead) in enumerate(zip(goals, plans, waiting_for(goals, plans)), 1):
             if plan is None:
@@ -991,6 +1024,14 @@ def savings_facts(store: Store, service: PriceService, today: date) -> str:
                         line += f", put aside {format_money(plan.per_month_cents)} a month"
                         if take_home_hourly:
                             line += f" (about {plan.per_month_cents / take_home_hourly:.1f} hours of work a month)"
+                    share = goal_per_paycheck(plan, schedule, payday) if schedule else None
+                    if share:
+                        amount, count = share
+                        needed_per_check += amount
+                        line += (f", or {format_money(amount)} from each paycheck ({count} paycheck"
+                                 f"{'' if count == 1 else 's'} until then)" if count else
+                                 f"; no paycheck comes before then, so all {format_money(amount)} has to come "
+                                 f"from money you have")
                 else:
                     line += "; no date set"
             lines.append(line)
@@ -1003,7 +1044,8 @@ def savings_facts(store: Store, service: PriceService, today: date) -> str:
             else:
                 verdict = (f"more than the {format_money(surplus)} left over each month, so they don't fit "
                            f"without spending less or earning more")
-            lines.append(f"Goals with dates need {format_money(needed)} a month together: {verdict}.")
+            per_check = f" ({format_money(needed_per_check)} from each paycheck)" if needed_per_check else ""
+            lines.append(f"Goals with dates need {format_money(needed)} a month together{per_check}: {verdict}.")
     return "\n".join(lines)
 
 

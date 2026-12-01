@@ -142,6 +142,54 @@ def monthly_pay_cents(hourly_cents: int, hours_per_week: float, tax_pct: float =
     return round(hourly_cents * hours_per_week * 52 / 12 * (1 - tax_pct / 100))
 
 
+# How often you're paid: paychecks a year, and how to say it. Paid every two
+# weeks, most months have two paychecks but two a year have three, so thinking
+# in paychecks is steadier than thinking in months.
+PAY_SCHEDULES: Dict[str, Tuple[int, str]] = {
+    "biweekly": (26, "every two weeks"),
+    "semimonthly": (24, "twice a month"),
+    "weekly": (52, "every week"),
+    "monthly": (12, "once a month"),
+}
+_PAYDAY_STEP = {"weekly": 7, "biweekly": 14}  # the schedules whose paydays follow from one of them
+
+
+def paycheck_pay_cents(hourly_cents: int, hours_per_week: float, schedule: str, tax_pct: float = 0.0) -> int:
+    """Take-home per paycheck: hourly x hours x 52 weeks / paychecks a year, minus tax."""
+    per_year = PAY_SCHEDULES[schedule][0]
+    return round(hourly_cents * hours_per_week * 52 / per_year * (1 - tax_pct / 100))
+
+
+def paydays_until(schedule: str, today: date, until: date, next_payday: Optional[date] = None) -> int:
+    """How many paychecks come from today through ``until``. Exact when the
+    next payday is known and paydays are a fixed number of days apart (weekly,
+    every two weeks); otherwise worked out from paychecks a year."""
+    if until < today:
+        return 0
+    step = _PAYDAY_STEP.get(schedule)
+    if step and next_payday is not None and next_payday >= today:
+        return 0 if next_payday > until else (until - next_payday).days // step + 1
+    return int((until - today).days * PAY_SCHEDULES[schedule][0] / 365.25)
+
+
+def upcoming_paydays(schedule: str, next_payday: date, count: int = 3) -> List[date]:
+    """The next few paydays, from the next one (weekly or every two weeks only)."""
+    step = _PAYDAY_STEP.get(schedule)
+    if step is None:
+        return []
+    return [date.fromordinal(next_payday.toordinal() + i * step) for i in range(count)]
+
+
+def goal_per_paycheck(plan: GoalPlan, schedule: str, next_payday: Optional[date] = None) -> Optional[Tuple[int, int]]:
+    """(what to set aside from each paycheck, paychecks until the goal's date),
+    or None for a goal without a date or one that's reached. With no paycheck
+    left before the date, it's all of what's left, now."""
+    if plan.target_date is None or not plan.left_cents:
+        return None
+    count = paydays_until(schedule, plan.today, plan.target_date, next_payday)
+    return (round(plan.left_cents / count) if count else plan.left_cents), count
+
+
 # ------------------------------------------------------------- monthly spend
 
 

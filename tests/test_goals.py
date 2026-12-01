@@ -78,6 +78,16 @@ class SavingsFactsTests(unittest.TestCase):
         self.assertIn("Goals with dates need $151.35 a month together: 14% of what's left over each month, "
                       "so they fit.", facts)
 
+    def test_paid_every_two_weeks(self):
+        self.store.set_setting("income_pay_schedule", "biweekly")
+        facts = savings_facts(self.store, PriceService(self.store, FakeProvider({})), TODAY)
+        # $1,091.10 a month left over x 12 / 26 paychecks
+        self.assertIn("Per paycheck: about $503.58 left over to save from each one.", facts)
+        # $900 to go by May 22: 181 days, about 12 paychecks (no payday entered to count from)
+        self.assertIn("put aside $151.35 a month (about 8.8 hours of work a month), or $75.00 from each paycheck "
+                      "(12 paychecks until then)", facts)
+        self.assertIn("Goals with dates need $151.35 a month together ($75.00 from each paycheck): 14%", facts)
+
     def test_money_from_parents_for_covered_costs(self):
         # Parents send $19,900 for tuition and rent; the rest is the student's.
         s = self.store

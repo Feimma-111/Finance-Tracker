@@ -1,5 +1,5 @@
 import { useState, type CSSProperties, type FormEvent } from "react";
-import { api, type AiStatus, type Goal, type SavingsCheck, type Transaction } from "../api";
+import { api, type AiStatus, type Goal, type PaySchedule, type SavingsCheck, type Transaction } from "../api";
 import { currencySymbol, dateCompact, displayCurrency, money, moneyIn } from "../format";
 import { useAsync, type AsyncState } from "../hooks";
 import { useCashAccounts } from "./AccountField";
@@ -26,6 +26,10 @@ const GOAL_COLORS = [
   { id: "banana", name: "Banana" },
   { id: "basil", name: "Basil" },
 ];
+
+const SCHEDULE_WORDS: Record<PaySchedule, string> = {
+  biweekly: "every two weeks", semimonthly: "twice a month", weekly: "every week", monthly: "once a month",
+};
 
 /** Sets --goal for everything inside: the bar, the badge, the ladder part. */
 const goalColor = (color: string) => ({ "--goal": `var(--goal-${color})` }) as CSSProperties;
@@ -156,7 +160,11 @@ function GoalRow({ goal, onEdit, onUp, onDown, busy }: {
   else if (done) plan = "Reached. Nice work!";
   else if (!goal.target_date) plan = `${money(goal.left_cents ?? 0)} to go · no date set`;
   else if (goal.months_left !== null && goal.months_left <= 0) plan = `${money(goal.left_cents ?? 0)} to go · the date has passed`;
-  else plan = `${money(goal.per_month_cents ?? 0)} a month to reach it by ${dateCompact(goal.target_date)}`;
+  else if (goal.per_paycheck_cents !== null && goal.paychecks_left) {
+    // Paid every two weeks (say): per paycheck first, the way you'd actually set it aside.
+    plan = `${money(goal.per_paycheck_cents)} a paycheck to reach it by ${dateCompact(goal.target_date)} ` +
+      `(${goal.paychecks_left} paycheck${goal.paychecks_left === 1 ? "" : "s"}, ${money(goal.per_month_cents ?? 0)} a month)`;
+  } else plan = `${money(goal.per_month_cents ?? 0)} a month to reach it by ${dateCompact(goal.target_date)}`;
 
   let source = "Set aside by hand";
   if (goal.account_name) source = goal.waiting_for ? `In ${goal.account_name}, after ${goal.waiting_for}` : `In ${goal.account_name}`;
@@ -455,7 +463,10 @@ function SavingsCheckPanel({ status, hasGoals, version }: { status: AsyncState<A
       {income?.monthly_cents && (
         <p className="hint" style={{ margin: 0 }}>
           Using your pay: {moneyIn(income.hourly_cents ?? 0, income.currency)} an hour × {income.hours_per_week} hours a week,
-          about {moneyIn(income.monthly_cents, income.currency)} a month take-home.
+          about {moneyIn(income.monthly_cents, income.currency)} a month take-home
+          {!!income.per_paycheck_cents && income.pay_schedule && (
+            <>, {moneyIn(income.per_paycheck_cents, income.currency)} per paycheck {SCHEDULE_WORDS[income.pay_schedule]}</>
+          )}.
         </p>
       )}
       {paycheck && paycheck.days_until >= 0 && (

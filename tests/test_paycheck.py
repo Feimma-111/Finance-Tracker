@@ -6,7 +6,7 @@ import unittest
 from datetime import date
 
 from finance_tracker.analyst import Review, savings_facts
-from finance_tracker.models import AssetType, Holding
+from finance_tracker.models import AssetType, Holding, SavingsGoal
 from finance_tracker.paycheck import (
     clear_paycheck,
     describe_paycheck,
@@ -15,6 +15,7 @@ from finance_tracker.paycheck import (
     save_paycheck,
 )
 from finance_tracker.prices import PriceService
+from finance_tracker.reports import GoalPlan, goal_per_paycheck, paycheck_pay_cents, paydays_until, upcoming_paydays
 from finance_tracker.store import Store
 
 try:
@@ -170,6 +171,54 @@ class PaycheckTests(unittest.TestCase):
         self.assertIn("Cash in your accounts right now: $600.00.", facts)
 
 
+class PayScheduleTests(unittest.TestCase):
+    """Paid every two weeks: the AI thinks in paychecks, not months."""
+
+    def setUp(self):
+        self.store = Store(":memory:")
+        with_pay(self.store)  # $18.50 an hour, 20 hours a week, 7% tax
+
+    def tearDown(self):
+        self.store.close()
+
+    def test_take_home_per_paycheck(self):
+        # $18.50 x 20 hours x 2 weeks = $740.00, minus 7% = $688.20
+        self.assertEqual(paycheck_pay_cents(1850, 20, "biweekly", 7), 68820)
+        self.assertEqual(paycheck_pay_cents(1850, 20, "semimonthly", 7), 74555)  # x 52/24
+        self.assertEqual(paycheck_pay_cents(1850, 20, "weekly"), 37000)
+
+    def test_counting_paydays(self):
+        march = date(2027, 3, 1)
+        # Every two weeks from Friday, Dec 4: Dec 4, 18, Jan 1, 15, 29, Feb 12, 26 -- 7 before Mar 1.
+        self.assertEqual(paydays_until("biweekly", TODAY, march, FRIDAY), 7)
+        self.assertEqual(upcoming_paydays("biweekly", FRIDAY), [FRIDAY, date(2026, 12, 18), date(2027, 1, 1)])
+        # Without the next payday: 92 days at 26 a year.
+        self.assertEqual(paydays_until("biweekly", TODAY, march), 6)
+        self.assertEqual(paydays_until("semimonthly", TODAY, march, FRIDAY), 6)  # its days don't follow from one
+        self.assertEqual(upcoming_paydays("semimonthly", FRIDAY), [])
+        self.assertEqual(paydays_until("biweekly", TODAY, date(2026, 12, 3), FRIDAY), 0)
+
+        plan = GoalPlan("Japan", 150000, 60000, march, TODAY)
+        self.assertEqual(goal_per_paycheck(plan, "biweekly", FRIDAY), (12857, 7))  # $900 over 7 paychecks
+        self.assertIsNone(goal_per_paycheck(GoalPlan("Fund", 100000, 0, None, TODAY), "biweekly"))
+        self.assertEqual(goal_per_paycheck(GoalPlan("Soon", 100000, 0, date(2026, 12, 2), TODAY), "biweekly",
+                                           FRIDAY), (100000, 0))  # no paycheck before then: all of it now
+
+    def test_the_savings_check_thinks_in_paychecks(self):
+        s = self.store
+        service = PriceService(s, FakeProvider({}))
+        self.assertNotIn("paychecks a year", savings_facts(s, service, TODAY))  # not set: months only
+        s.set_setting("income_pay_schedule", "biweekly")
+        save_paycheck(s, FRIDAY, 38, 61240, TODAY)
+        s.add_goal(SavingsGoal("Japan trip", 150000, target_date=date(2027, 3, 1), saved_cents=60000))
+        facts = savings_facts(s, service, TODAY)
+        self.assertIn("You're paid every two weeks, 26 paychecks a year: about $688.20 take-home per paycheck, "
+                      "from your pay in Settings. Most months have two paychecks, but two months a year have three",
+                      facts)
+        self.assertIn("Paydays coming up: Dec 4, Dec 18 and Jan 1.", facts)
+        self.assertIn(", or $128.57 from each paycheck (7 paychecks until then)", facts)
+
+
 class FakeAI:
     sent = []
 
@@ -258,6 +307,34 @@ class PaycheckApiTests(unittest.TestCase):
         c.delete("/api/paycheck")
         c.post("/api/ai/ask", json={"question": "When do I get paid?"})
         self.assertNotIn("next paycheck", FakeAI.sent[-1][0]["content"])
+
+    def test_how_often_youre_paid(self):
+        c = self.client
+        c.put("/api/settings", json={"ai_url": "http://pc:11434", "income_hourly": "18.50", "income_hours_per_week": 20,
+                                     "income_tax_pct": 7})
+        income = c.get("/api/settings").json()["income"]
+        self.assertEqual((income["pay_schedule"], income["per_paycheck_cents"]), (None, None))
+        income = c.put("/api/settings", json={"income_pay_schedule": "Biweekly"}).json()["income"]
+        self.assertEqual((income["pay_schedule"], income["per_paycheck_cents"]), ("biweekly", 68820))
+        self.assertEqual(c.put("/api/settings", json={"income_pay_schedule": "fortnightly"}).status_code, 400)
+
+        # Goals say what they need from each paycheck.
+        goal = c.post("/api/goals", json={"name": "Japan trip", "target": "1500", "saved": "600",
+                                          "target_date": "2027-03-01"}).json()
+        self.assertEqual((goal["per_paycheck_cents"], goal["paychecks_left"]), (15000, 6))  # $900 / 6 (no payday known)
+        c.put("/api/paycheck", json={"pay_on": "2026-12-04", "hours": 38, "amount": "612.40"})  # what FakeAI quotes
+        goal = c.get("/api/goals").json()[0]
+        self.assertEqual((goal["per_paycheck_cents"], goal["paychecks_left"]), (12857, 7))
+
+        # Questions know it too, and its numbers count as checked.
+        answer = c.post("/api/ai/ask", json={"question": "How much can I spend per paycheck?"}).json()
+        self.assertIn("How the user is paid: You're paid every two weeks, 26 paychecks a year: about $688.20 "
+                      "take-home per paycheck", FakeAI.sent[-1][0]["content"])
+        self.assertEqual(answer["unverified"], [])
+
+        cleared = c.put("/api/settings", json={"income_pay_schedule": ""}).json()["income"]
+        self.assertIsNone(cleared["pay_schedule"])
+        self.assertIsNone(c.get("/api/goals").json()[0]["per_paycheck_cents"])
 
 
 if __name__ == "__main__":

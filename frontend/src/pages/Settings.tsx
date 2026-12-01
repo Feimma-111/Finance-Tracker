@@ -1,5 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { api, BACKUP_DOWNLOAD_URL, CSV_EXPORT_URL, LOCKED_EVENT, type AiStatus, type Settings as SettingsData } from "../api";
+import {
+  api, BACKUP_DOWNLOAD_URL, CSV_EXPORT_URL, LOCKED_EVENT, type AiStatus, type PaySchedule, type Settings as SettingsData,
+} from "../api";
 import { useCashAccounts } from "../components/AccountField";
 import { currencySymbol, moneyIn } from "../format";
 import { CsvImport } from "../components/CsvImport";
@@ -308,6 +310,14 @@ const THEMES: { value: ThemeChoice; label: string }[] = [
   { value: "dark", label: "Dark" },
 ];
 
+/** How often you're paid, as reports.PAY_SCHEDULES on the server. */
+const PAY_SCHEDULES: { value: PaySchedule; label: string }[] = [
+  { value: "biweekly", label: "Every two weeks" },
+  { value: "semimonthly", label: "Twice a month" },
+  { value: "weekly", label: "Every week" },
+  { value: "monthly", label: "Once a month" },
+];
+
 /** Social Security (6.2%) and Medicare (1.45%): taken out of most US paychecks. */
 const FICA_PCT = 7.65;
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -329,6 +339,7 @@ function PaySettings({ settings, onSaved }: { settings: SettingsData; onSaved: (
   const [other, setOther] = useState(startOther ? String(startOther) : "");
   const [ficaExempt, setFicaExempt] = useState(!withheld);
   const total = round2(Number(other || 0) + (ficaExempt ? 0 : FICA_PCT));
+  const [schedule, setSchedule] = useState<PaySchedule | "">(income.pay_schedule ?? "");
   const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null);
 
   async function save(event: FormEvent) {
@@ -341,6 +352,7 @@ function PaySettings({ settings, onSaved }: { settings: SettingsData; onSaved: (
         income_hours_per_week: Number(hours || 0),
         income_tax_pct: total,
         income_fica_exempt: ficaExempt,
+        income_pay_schedule: schedule,
       }));
       setMessage({ text: "Saved.", error: false });
     } catch (e) {
@@ -369,6 +381,17 @@ function PaySettings({ settings, onSaved }: { settings: SettingsData; onSaved: (
             <input type="number" inputMode="decimal" min={0} max={100} step="0.5" value={hours} onChange={(e) => setHours(e.target.value)} placeholder="e.g. 20" />
           </label>
         </div>
+        <label className="field">
+          <span>How often you're paid</span>
+          <select value={schedule} onChange={(e) => setSchedule(e.target.value as PaySchedule | "")}>
+            <option value="">Not set (think in months)</option>
+            {PAY_SCHEDULES.map((s) => <option key={s.value} value={s.value}>{s.label}</option>)}
+          </select>
+          <span className="hint">
+            With this set, the AI plans per paycheck: what's left over from each one and what each goal needs from it.
+            Paid every two weeks, two months a year have three paychecks, so months aren't a steady measure.
+          </span>
+        </label>
         <div className="field-row">
           <label className="field">
             <span>Income tax and other (%)</span>
@@ -390,7 +413,8 @@ function PaySettings({ settings, onSaved }: { settings: SettingsData; onSaved: (
         </span>
         {income.monthly_cents && (
           <span className="hint">
-            About {moneyIn(income.monthly_cents, income.currency)} a month take-home (hourly × hours × 52 weeks ÷ 12, minus tax).
+            About {moneyIn(income.monthly_cents, income.currency)} a month take-home (hourly × hours × 52 weeks ÷ 12, minus tax)
+            {income.per_paycheck_cents ? <>, or {moneyIn(income.per_paycheck_cents, income.currency)} per paycheck</> : null}.
           </span>
         )}
         <div className="inline-form" style={{ alignItems: "center" }}>

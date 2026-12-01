@@ -96,7 +96,7 @@ import tempfile
 from datetime import date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Literal, Optional, Union
+from typing import Any, Callable, Dict, Iterator, List, Literal, Optional, Tuple, Union
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
@@ -144,7 +144,15 @@ from .models import (
     shift_month,
 )
 from .paths import FRONTEND_DIST, database_path
-from .paycheck import Paycheck, clear_paycheck, next_paycheck, save_paycheck
+from .paycheck import (
+    Paycheck,
+    clear_paycheck,
+    next_payday,
+    next_paycheck,
+    pay_schedule,
+    paycheck_take_home,
+    save_paycheck,
+)
 from .prices import PriceProvider, PriceService, PriceUnavailable, YahooPriceProvider
 from .store import Store
 
@@ -290,6 +298,8 @@ class SettingsIn(BaseModel):
     income_hours_per_week: Optional[float] = Field(None, ge=0, le=100)
     income_tax_pct: Optional[float] = Field(None, ge=0, le=60, description="everything taken out, all in")
     income_fica_exempt: Optional[bool] = Field(None, description="true: no Social Security or Medicare comes out")
+    income_pay_schedule: Optional[str] = Field(None, max_length=20,
+                                               description="biweekly, semimonthly, weekly or monthly; '' = not set")
 
 
 class PaycheckIn(BaseModel):
@@ -608,7 +618,13 @@ def create_app(
                 store.set_setting("income_tax_pct", f"{body.income_tax_pct:g}")
             if body.income_fica_exempt is not None:
                 store.set_setting("income_fica_exempt", "1" if body.income_fica_exempt else "0")
-            if {"income_hourly", "income_hours_per_week", "income_tax_pct", "income_fica_exempt"} & body.model_fields_set:
+            if body.income_pay_schedule is not None:
+                schedule = body.income_pay_schedule.strip().lower()
+                if schedule and schedule not in reports.PAY_SCHEDULES:
+                    raise ValueError(f"how often you're paid must be one of: {', '.join(reports.PAY_SCHEDULES)}")
+                store.set_setting("income_pay_schedule", schedule)
+            if {"income_hourly", "income_hours_per_week", "income_tax_pct", "income_fica_exempt",
+                "income_pay_schedule"} & body.model_fields_set:
                 store.mark_facts_changed()  # the savings check uses your pay
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from None
@@ -1305,14 +1321,16 @@ def create_app(
         balances = portfolio.account_balances(cash, store.account_changes(today()))
         goals = store.goals()
         plans = goal_plans(store, service, goals, balances, today())
-        return [goal_json(store, goal, plan, ahead, rank)
+        schedule, payday = pay_schedule(store), next_payday(store, today())
+        return [goal_json(store, goal, plan, ahead, rank,
+                          reports.goal_per_paycheck(plan, schedule, payday) if plan and schedule else None)
                 for rank, (goal, plan, ahead) in enumerate(zip(goals, plans, waiting_for(goals, plans)), 1)]
 
     def one_goal_json(store: Store, goal_id: int) -> Dict[str, Any]:
         return next(g for g in goals_json(store) if g["id"] == goal_id)
 
     def goal_json(store: Store, goal: SavingsGoal, plan: Optional[reports.GoalPlan], ahead: Optional[str],
-                  rank: int) -> Dict[str, Any]:
+                  rank: int, per_paycheck: Optional[Tuple[int, int]] = None) -> Dict[str, Any]:
         account = store.get_holding(goal.account_id) if goal.account_id is not None else None
         return {
             "id": goal.id,
@@ -1333,6 +1351,9 @@ def create_app(
             "share": plan.share if plan else None,
             "per_month_cents": plan.per_month_cents if plan else None,
             "months_left": plan.months_left if plan else None,
+            # When you've said how often you're paid: from each paycheck, and how many come before the date.
+            "per_paycheck_cents": per_paycheck[0] if per_paycheck else None,
+            "paychecks_left": per_paycheck[1] if per_paycheck else None,
         }
 
     def build_goal(store: Store, body: GoalIn) -> SavingsGoal:
@@ -1815,6 +1836,8 @@ def _income_json(store: Store) -> Dict[str, Any]:
         "hours_per_week": hours,
         "tax_pct": tax,  # everything taken out, all in
         "fica_exempt": fica_exempt(store),
+        "pay_schedule": pay_schedule(store),  # how often you're paid, e.g. "biweekly"; null = not set
+        "per_paycheck_cents": paycheck_take_home(store),  # take-home per paycheck, in ``currency``
         "monthly_cents": reports.monthly_pay_cents(hourly, hours, tax) if hourly and hours else None,
     }
 
