@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { api, type AssetType, type Frequency, type Kind, type Quote } from "../api";
 import { ASSET_TYPES, currencySymbol, dateLabel, FREQUENCIES, frequencyText, moneyIn, todayIso } from "../format";
 import { useAsync } from "../hooks";
-import { AccountField, lastAccount, rememberAccount, useCashAccounts } from "./AccountField";
+import { AccountField, accountLabel, lastAccount, rememberAccount, useCashAccounts } from "./AccountField";
 import { DateInput } from "./DateInput";
 
 const CURRENCY_CHOICES: [string, string][] = [
@@ -283,7 +283,7 @@ function TransferForm({ onSaved, version }: { onSaved: () => void; version: numb
   const pick = (value: number, set: (id: number) => void) => (
     <select value={value} onChange={(e) => set(Number(e.target.value))}>
       {accounts.map((a) => (
-        <option key={a.id} value={a.id}>{a.name}{a.currency !== "USD" ? ` (${a.currency})` : ""}</option>
+        <option key={a.id} value={a.id}>{accountLabel(a)}</option>
       ))}
     </select>
   );
@@ -342,22 +342,32 @@ function TransferForm({ onSaved, version }: { onSaved: () => void; version: numb
 
 /* ------------------------------------------------------------------ add a holding */
 
+/* A credit card is added as a cash account whose balance is what you owe, so
+   it gets its own choice here (after Cash) rather than an asset type. */
+const HOLDING_CHOICES: { type: AssetType | "card"; label: string; hint: string }[] = [
+  ASSET_TYPES[0],
+  { type: "card", label: "Card", hint: "A credit card: what you owe on it, and the cash back it gives you" },
+  ...ASSET_TYPES.slice(1),
+];
+
 export function HoldingForm({ onSaved }: { onSaved: () => void }) {
-  const [type, setType] = useState<AssetType>("cash");
+  const [type, setType] = useState<AssetType | "card">("cash");
   const [name, setName] = useState("");
   const [symbol, setSymbol] = useState("");
   const [quantity, setQuantity] = useState("");
   const [value, setValue] = useState("");
   const [currency, setCurrency] = useState("USD");
+  const [cashback, setCashback] = useState("");
   const [boughtOn, setBoughtOn] = useState("");
   const [avgPrice, setAvgPrice] = useState("");
   const [quote, setQuote] = useState<{ quote?: Quote; error?: string; symbol: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null);
 
+  const card = type === "card";
   const priced = type === "stock" || type === "crypto" || type === "gold";
   const needsSymbol = type === "stock" || type === "crypto";
-  const meta = ASSET_TYPES.find((a) => a.type === type)!;
+  const meta = HOLDING_CHOICES.find((a) => a.type === type)!;
 
   async function checkSymbol() {
     const s = symbol.trim().toUpperCase();
@@ -377,7 +387,7 @@ export function HoldingForm({ onSaved }: { onSaved: () => void }) {
     try {
       const qty = Number(quantity.replace(/,/g, ""));
       const saved = await api.addHolding({
-        asset_type: type,
+        asset_type: card ? "cash" : type,
         name: name || undefined,
         symbol: needsSymbol ? symbol : undefined,
         quantity: priced ? qty : undefined,
@@ -385,12 +395,14 @@ export function HoldingForm({ onSaved }: { onSaved: () => void }) {
         currency: type === "cash" ? currency : undefined,
         bought_on: priced && boughtOn ? boughtOn : undefined,
         avg_price: priced && avgPrice.trim() ? avgPrice : undefined,
+        ...(card ? { is_card: true, cashback_pct: cashback.trim() || undefined } : {}),
       });
       setMessage({ text: `Added ${saved.name}.`, error: false });
       setName("");
       setSymbol("");
       setQuantity("");
       setValue("");
+      setCashback("");
       setBoughtOn("");
       setAvgPrice("");
       setQuote(null);
@@ -405,7 +417,7 @@ export function HoldingForm({ onSaved }: { onSaved: () => void }) {
   return (
     <form className="form" onSubmit={submit}>
       <div className="segmented" role="group" aria-label="Asset type">
-        {ASSET_TYPES.map((a) => (
+        {HOLDING_CHOICES.map((a) => (
           <button
             key={a.type}
             type="button"
@@ -453,7 +465,7 @@ export function HoldingForm({ onSaved }: { onSaved: () => void }) {
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder={type === "cash" ? "Checking" : type === "other" ? "Car" : symbol.toUpperCase() || "Apple"}
+              placeholder={type === "cash" ? "Checking" : card ? "My card" : type === "other" ? "Car" : symbol.toUpperCase() || "Apple"}
               required={!priced}
             />
           </label>
@@ -465,7 +477,7 @@ export function HoldingForm({ onSaved }: { onSaved: () => void }) {
           </label>
         ) : (
           <label className="field">
-            <span>{type === "cash" ? "Balance today" : "Current value"}</span>
+            <span>{type === "cash" ? "Balance today" : card ? "Owed today" : "Current value"}</span>
             <div className="money-input">
               <i>{currencySymbol(type === "cash" ? currency : "USD")}</i>
               <input type="text" inputMode="decimal" value={value} onChange={(e) => setValue(e.target.value)} placeholder="0.00" required />
@@ -505,6 +517,21 @@ export function HoldingForm({ onSaved }: { onSaved: () => void }) {
         <p className="hint" style={{ margin: 0 }}>
           Enter what your bank shows today. Transactions you add from now on and mark as paid from (or into) this
           account keep the balance up to date.
+        </p>
+      )}
+      {card && (
+        <label className="field">
+          <span>Cash back on every purchase</span>
+          <div className="money-input percent-input">
+            <input type="text" inputMode="decimal" value={cashback} onChange={(e) => setCashback(e.target.value)} placeholder="1.5" />
+            <i>%</i>
+          </div>
+        </label>
+      )}
+      {card && (
+        <p className="hint" style={{ margin: 0 }}>
+          Enter the current balance from your card's app. Purchases you add with this card under “Paid from” add to
+          what you owe, and paying it off is a transfer from your bank. Then the app adds up the cash back you earn.
         </p>
       )}
 

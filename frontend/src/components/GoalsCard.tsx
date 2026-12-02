@@ -208,7 +208,7 @@ function GoalRow({ goal, onEdit, onUp, onDown, busy }: {
 function GoalSheet({ goal, startColor, version, onClose, onSaved }: {
   goal: Goal | null; startColor: string; version: number; onClose: () => void; onSaved: () => void;
 }) {
-  const accounts = useCashAccounts(version);
+  const accounts = useCashAccounts(version).filter((a) => !a.is_card); // a card holds what you owe, not savings
   const currency = goal?.currency ?? displayCurrency();
   const whole = currency === "TWD" || currency === "JPY" || currency === "KRW";
   const amount = (cents: number) => (cents / 100).toFixed(whole ? 0 : 2);

@@ -567,6 +567,7 @@ table.clickable-rows tbody tr:focus-visible { box-shadow: inset 0 0 0 3px var(--
 
 /* ==================================================================== holdings */
 .worth-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+.worth-side { display: flex; gap: 22px; flex-wrap: wrap; }
 .liquid { text-align: right; }
 .investment-summary { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; flex-wrap: wrap; margin-bottom: 10px; }
 .investment-stats { display: flex; gap: 22px; margin: 0; flex-wrap: wrap; }
@@ -915,6 +916,16 @@ table.clickable-rows tbody tr.open > td { background: var(--surface-2); }
 }
 .balance-marker { color: var(--accent); font-weight: 500; }
 .balance-marker .activity-date { color: var(--accent); }
+.activity-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+
+/* A credit card's cash back, above its activity. */
+.cashback { display: grid; gap: 8px; padding: 12px 14px; border-radius: 12px; background: var(--surface-1); }
+.cashback-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.cashback-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(105px, 1fr)); gap: 12px 18px; margin: 0; }
+.cashback-stats dt { color: var(--text-muted); font-size: 12px; font-weight: 600; }
+.cashback-stats dd { margin: 2px 0 0; font-size: 16px; font-weight: 600; }
+.cashback-stats dd.subtle { font-size: 12px; font-weight: 400; }
+.money-input.percent-input { padding-right: 12px; }
 
 /* Dialogs and the phone tab bar */
 .sheet { border-radius: 28px; }

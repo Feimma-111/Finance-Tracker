@@ -346,7 +346,8 @@ class App:
             quantity = _format_quantity(h.quantity) if h.asset_type.is_market_priced else ""
             price = f"${line.unit_price:,.2f}" if line.unit_price is not None else ""
             value = format_money(line.value_cents) if line.value_cents is not None else "n/a"
-            self.out(f"  {h.name[:20]:20} {h.asset_type.value:7} {quantity:>12} {price:>12} {value:>15}")
+            kind = "card" if h.is_card else h.asset_type.value  # a card's value is what you owe (negative)
+            self.out(f"  {h.name[:20]:20} {kind:7} {quantity:>12} {price:>12} {value:>15}")
             if line.note:
                 self.out(f"      ({line.note})")
 

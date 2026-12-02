@@ -528,7 +528,9 @@ export function Donut({
   );
 }
 
-/** Where your net worth sits, by asset type (fixed colors per type). */
+/** Where your net worth sits, by asset type (fixed colors per type). What you
+    owe on credit cards isn't a slice, so with a card balance the ring is what
+    you own, before that's taken off. */
 export function AllocationDonut({ worth }: { worth: NetWorth }) {
   const slices = worth.by_type.map((t) => ({
     key: t.asset_type,
@@ -536,7 +538,7 @@ export function AllocationDonut({ worth }: { worth: NetWorth }) {
     value_cents: t.value_cents,
     color: seriesVar(assetMeta(t.asset_type).slot),
   }));
-  return <Donut slices={slices} centerLabel="Total" />;
+  return <Donut slices={slices} centerLabel={worth.cards_cents < 0 ? "You own" : "Total"} />;
 }
 
 /**

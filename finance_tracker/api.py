@@ -42,6 +42,8 @@ GET    /api/holdings                 your holdings
 POST   /api/holdings                 add one
 PATCH  /api/holdings/{id}            change name, symbol, quantity or value
 GET    /api/holdings/{id}/activity   an account's transactions and transfers / an investment's purchase
+                                      (a credit card's also has its cash back)
+POST   /api/holdings/{id}/cashouts   cash back cashed out from a card: income into an account, or the card
 DELETE /api/holdings/{id}            remove one
 GET    /api/quotes/{symbol}          live price for a ticker (used to check symbols)
 GET    /api/net-worth                value everything at live prices
@@ -103,7 +105,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import auth, backup, importer, portfolio, reports
+from . import auth, backup, cards, importer, portfolio, reports
 from .analyst import (
     AIError,
     AIUnavailable,
@@ -122,9 +124,11 @@ from .analyst import (
 )
 from .assistant import ask
 from .models import (
+    CASHBACK_CATEGORY,
     CURRENCIES,
     GOLD_SYMBOL,
     HOME_CURRENCY,
+    MAX_CASHBACK_PCT,
     AssetType,
     Frequency,
     Holding,
@@ -184,6 +188,15 @@ class HoldingIn(BaseModel):
     currency: Optional[str] = Field(None, max_length=3, description="cash accounts: the balance's currency (USD default)")
     bought_on: Optional[str] = Field(None, description="YYYY-MM-DD first bought (investments)")
     avg_price: Optional[str] = Field(None, max_length=30, description="average price paid per unit, e.g. '210.50'")
+    is_card: bool = Field(False, description="a credit card (asset_type cash): value is what you owe")
+    cashback_pct: Optional[str] = Field(None, max_length=10, description="a card's cash back on everything, e.g. '1.5'")
+
+
+class CashoutIn(BaseModel):
+    amount: str = Field(description="how much cash back you cashed out, in the card's currency")
+    occurred_on: Optional[str] = Field(None, description="YYYY-MM-DD; blank means today")
+    account_id: Optional[int] = Field(None, description="where it went: a bank account, or the card itself "
+                                                        "(a statement credit); null = not one of your accounts")
 
 
 class TransactionUpdate(BaseModel):
@@ -206,11 +219,12 @@ class MakeRecurringIn(BaseModel):
 
 class HoldingUpdate(BaseModel):
     quantity: Optional[float] = None
-    value: Optional[str] = None  # for a cash account: its balance today
+    value: Optional[str] = None  # for a cash account: its balance today; for a card: what you owe today
     name: Optional[str] = Field(None, max_length=80)
     symbol: Optional[str] = Field(None, max_length=20)
     bought_on: Optional[str] = None  # "" clears it
     avg_price: Optional[str] = Field(None, max_length=30)  # "" clears it
+    cashback_pct: Optional[str] = Field(None, max_length=10)  # a card's; "" clears it
 
 
 class RecurringIn(BaseModel):
@@ -1214,9 +1228,19 @@ def create_app(
                             store.update_holding(other.id, name=name, symbol=symbol)
             else:
                 value = _value(body.value) if body.value is not None else None
+                if value is not None and holding.is_card:
+                    value = -value  # you typed what you owe
                 # A new cash balance is "as of today": later transactions move it from there.
                 as_of = today() if value is not None and holding.asset_type is AssetType.CASH else None
-                store.update_holding(holding_id, manual_value_cents=value, name=name, balance_as_of=as_of)
+                pct, clear = None, []
+                if body.cashback_pct is not None:
+                    if not holding.is_card:
+                        raise ValueError("only a credit card has cash back")
+                    pct = _cashback_pct(body.cashback_pct)
+                    if pct is None:
+                        clear.append("cashback_pct")
+                store.update_holding(holding_id, manual_value_cents=value, name=name, balance_as_of=as_of,
+                                     cashback_pct=pct, clear=clear)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from None
         return _holding_json(store.get_holding(holding_id))
@@ -1229,11 +1253,13 @@ def create_app(
         h = store.get_holding(holding_id)
         if h is None:
             raise HTTPException(404, f"no holding with id {holding_id}")
-        result: Dict[str, Any] = {"holding": _holding_json(h), "items": [], "balance": None}
+        result: Dict[str, Any] = {"holding": _holding_json(h), "items": [], "balance": None, "cashback": None}
         if h.asset_type is AssetType.CASH:
             result["items"] = store.account_activity(holding_id)
             if h.balance_as_of:
                 result["balance"] = {"date": h.balance_as_of.isoformat(), "amount_cents": h.manual_value_cents}
+            if h.is_card:
+                result["cashback"] = _cashback_json(cards.card_cashback(store, h, today()), store)
         elif h.asset_type.is_market_priced and (h.bought_on or h.cost_basis_cents is not None):
             result["items"] = [{
                 "type": "bought", "id": h.id, "date": h.bought_on.isoformat() if h.bought_on else None,
@@ -1241,6 +1267,42 @@ def create_app(
                 "amount_cents": h.cost_basis_cents, "counted": True,
             }]
         return result
+
+    @app.post("/api/holdings/{holding_id}/cashouts", status_code=201)
+    def cash_out(holding_id: int, body: CashoutIn, store: Store = Depends(get_store)) -> Dict[str, Any]:
+        """Record cash back you cashed out from a card. It's income (in the
+        "Cash back" category) paid into the account you pick -- or into the
+        card itself, as a statement credit that lowers what you owe -- and it
+        points back at the card, so the card knows what it has paid you."""
+        card = store.get_holding(holding_id)
+        if card is None or not card.is_card:
+            raise HTTPException(404, f"no credit card with id {holding_id}")
+        account_id = _account_or_400(store, body.account_id)
+        into = store.get_holding(account_id).currency if account_id is not None else HOME_CURRENCY
+        if into != card.currency:
+            raise HTTPException(400, f"pick an account in {card.currency}, the card's currency")
+        try:
+            cents = parse_money(body.amount)
+            if cents <= 0:
+                raise ValueError("amount must be greater than zero")
+            occurred_on = parse_date(body.occurred_on or "", today=today())
+            home, currency, original = convert(store, account_id, cents, occurred_on)
+            tx = Transaction(
+                description=f"Cash back from {card.name}",
+                amount_cents=home,
+                category=CASHBACK_CATEGORY,
+                occurred_on=occurred_on,
+                kind=Kind.INCOME,
+                account_id=account_id,
+                currency=currency,
+                original_cents=original,
+                cashback_card_id=card.id,
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+        tx_id = store.add_transaction(tx)
+        return {"transaction": _tx_json(store.get_transaction(tx_id)),
+                "cashback": _cashback_json(cards.card_cashback(store, card, today()), store)}
 
     @app.delete("/api/holdings/{holding_id}", status_code=204)
     def remove_holding(holding_id: int, store: Store = Depends(get_store)) -> Response:
@@ -1357,6 +1419,9 @@ def create_app(
         }
 
     def build_goal(store: Store, body: GoalIn) -> SavingsGoal:
+        account_id = _account_or_400(store, body.account_id)
+        if account_id is not None and store.get_holding(account_id).is_card:
+            raise HTTPException(400, "a credit card holds what you owe, not savings: pick a bank account")
         try:
             date_text = (body.target_date or "").strip()
             saved_text = (body.saved or "").strip()
@@ -1365,7 +1430,7 @@ def create_app(
                 target_cents=parse_money(body.target),
                 currency=check_currency(body.currency),
                 target_date=parse_date(date_text, today=today(), allow_future=True) if date_text else None,
-                account_id=_account_or_400(store, body.account_id),
+                account_id=account_id,
                 saved_cents=parse_money(saved_text) if saved_text else 0,
                 color=(body.color or "").strip().lower(),
             )
@@ -1516,9 +1581,11 @@ def create_app(
             previous = store.latest_snapshot_before(today())
             store.record_net_worth(today(), report.total_cents)
 
+        # What you own by type. Credit cards are what you owe, so they're kept
+        # apart (cards_cents) instead of shrinking the cash slice.
         by_type: Dict[str, int] = {}
         for line in report.lines:
-            if line.value_cents is not None:
+            if line.value_cents is not None and not line.holding.is_card:
                 key = line.holding.asset_type.value
                 by_type[key] = by_type.get(key, 0) + line.value_cents
 
@@ -1526,7 +1593,9 @@ def create_app(
             "total_cents": report.total_cents,
             # Cash accounts only (in USD): what you could spend right now.
             "liquid_cents": sum(line.value_cents or 0 for line in report.lines
-                                if line.holding.asset_type is AssetType.CASH),
+                                if line.holding.asset_type is AssetType.CASH and not line.holding.is_card),
+            # Every credit card's balance together, in USD: negative = what you owe.
+            "cards_cents": sum(line.value_cents or 0 for line in report.lines if line.holding.is_card),
             "complete": report.complete,
             "change_cents": report.total_cents - previous[1] if previous else None,
             "change_since": previous[0].isoformat() if previous else None,
@@ -1749,9 +1818,48 @@ def _cost_cents(avg_price: str, quantity: float) -> int:
 
 
 def _account_or_400(store: Store, account_id: Optional[int]) -> Optional[int]:
+    """A cash account money can come out of or go into (a credit card counts)."""
     if account_id is not None and not store.is_cash_account(account_id):
         raise HTTPException(400, "that account isn't one of your cash accounts")
     return account_id
+
+
+def _cashback_pct(text: str) -> Optional[float]:
+    """'1.5' or '1.5%' -> 1.5; blank -> None (not set)."""
+    cleaned = text.strip().rstrip("%").strip()
+    if not cleaned:
+        return None
+    try:
+        pct = float(cleaned)
+    except ValueError:
+        raise ValueError("enter the cash back as a number, e.g. 1.5") from None
+    if not math.isfinite(pct) or not 0 <= pct <= MAX_CASHBACK_PCT:
+        raise ValueError(f"cash back must be between 0% and {MAX_CASHBACK_PCT:g}%")
+    return pct
+
+
+def _cashback_json(summary: cards.CashbackSummary, store: Store) -> Dict[str, Any]:
+    """A card's cash back, in the card's currency. The earned amounts are
+    estimates (null until the card's rate is set)."""
+    names = {h.id: h.name for h in store.holdings()}
+    return {
+        "pct": summary.pct,
+        "month_spent_cents": summary.month_spent_cents,
+        "month_earned_cents": summary.month_earned_cents,
+        "year_spent_cents": summary.year_spent_cents,
+        "year_earned_cents": summary.year_earned_cents,
+        "since_spent_cents": summary.since_spent_cents,
+        "since_earned_cents": summary.since_earned_cents,
+        "last_cashout": summary.last_cashout.isoformat() if summary.last_cashout else None,
+        "cashed_out_year_cents": summary.cashed_out_year_cents,
+        "cashed_out_cents": summary.cashed_out_cents,
+        "cashouts": [
+            {"id": tx.id, "date": tx.occurred_on.isoformat(), "amount_cents": tx.paid_cents,
+             "into": names.get(tx.account_id) if tx.account_id is not None else None,
+             "statement_credit": tx.account_id == tx.cashback_card_id}
+            for tx in summary.cashouts
+        ],
+    }
 
 
 def _return_json(r: Optional[portfolio.Return]) -> Optional[Dict[str, Any]]:
@@ -1772,9 +1880,17 @@ def _build_holding(body: HoldingIn, today: date) -> Holding:
         name = (body.name or "").strip() or symbol
         return Holding(body.asset_type, name, quantity, symbol=symbol, bought_on=bought_on, cost_basis_cents=cost)
     cash = body.asset_type is AssetType.CASH
-    return Holding(body.asset_type, (body.name or "").strip(), manual_value_cents=_value(body.value),
+    if body.is_card and not cash:
+        raise ValueError("a credit card is added as a cash account")
+    if body.cashback_pct and not body.is_card:
+        raise ValueError("only a credit card has cash back")
+    value = _value(body.value)
+    return Holding(body.asset_type, (body.name or "").strip(),
+                   manual_value_cents=-value if body.is_card else value,  # a card's value is what you owe
                    balance_as_of=today if cash else None,
-                   currency=check_currency(body.currency or HOME_CURRENCY) if cash else HOME_CURRENCY)
+                   currency=check_currency(body.currency or HOME_CURRENCY) if cash else HOME_CURRENCY,
+                   is_card=body.is_card,
+                   cashback_pct=_cashback_pct(body.cashback_pct or "") if body.is_card else None)
 
 
 def _tx_json(tx: Transaction) -> Dict[str, Any]:
@@ -1820,6 +1936,8 @@ def _holding_json(h: Holding) -> Dict[str, Any]:
         "cost_basis_cents": h.cost_basis_cents,
         "balance_as_of": h.balance_as_of.isoformat() if h.balance_as_of else None,
         "currency": h.currency,
+        "is_card": h.is_card,
+        "cashback_pct": h.cashback_pct,
     }
 
 

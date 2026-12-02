@@ -64,6 +64,10 @@ _CENT = Decimal("0.01")
 _MAX_AMOUNT = Decimal("1000000000000")  # one trillion dollars; anything above is a typo
 
 
+MAX_CASHBACK_PCT = 10.0  # no card pays more on everything; anything above is a typo
+CASHBACK_CATEGORY = "Cash back"  # income category for cash back you cash out
+
+
 class Kind(str, Enum):
     EXPENSE = "expense"
     INCOME = "income"
@@ -109,6 +113,7 @@ class Transaction:
     account_id: Optional[int] = None    # the cash account (a cash Holding) it was paid from / into
     currency: str = HOME_CURRENCY       # what it was paid in (its account's currency)
     original_cents: Optional[int] = None  # the amount in ``currency``; None when that's USD
+    cashback_card_id: Optional[int] = None  # income: cash back cashed out from this credit card
 
     def __post_init__(self) -> None:
         _check_entry(self.description, self.amount_cents, self.category)
@@ -179,6 +184,11 @@ class Holding:
     held) give gain/loss. Cash and "other" holdings carry a value you set by
     hand; for a cash account, ``balance_as_of`` is the day that value was
     checked, and transactions linked to it after that day move it.
+
+    A credit card is a cash account with ``is_card``: its balance is what you
+    owe, as a negative number, so purchases on it subtract like any expense,
+    paying it off is a transfer into it, and net worth goes down by what you
+    owe. ``cashback_pct`` is the cash back it gives on every purchase.
     """
 
     asset_type: AssetType
@@ -191,10 +201,19 @@ class Holding:
     cost_basis_cents: Optional[int] = None
     balance_as_of: Optional[date] = None
     currency: str = HOME_CURRENCY  # cash accounts: the balance's currency
+    is_card: bool = False          # a credit card (a cash account whose balance is what you owe)
+    cashback_pct: Optional[float] = None  # a card's cash back on every purchase, e.g. 1.5
 
     def __post_init__(self) -> None:
         if not self.name.strip():
             raise ValueError("name can't be empty")
+        if self.is_card and self.asset_type is not AssetType.CASH:
+            raise ValueError("only a cash account can be a credit card")
+        if self.cashback_pct is not None:
+            if not self.is_card:
+                raise ValueError("only a credit card has cash back")
+            if not 0 <= self.cashback_pct <= MAX_CASHBACK_PCT:
+                raise ValueError(f"cash back must be between 0% and {MAX_CASHBACK_PCT:g}%")
         if self.quantity < 0:
             raise ValueError("quantity can't be negative")
         if self.cost_basis_cents is not None and self.cost_basis_cents < 0:

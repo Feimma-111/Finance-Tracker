@@ -1,13 +1,16 @@
 import { Fragment, useState, type FormEvent } from "react";
 import {
-  api, type AssetType, type Change, type HoldingsReview, type NetWorthLine, type Period, type PortfolioHolding, type Position,
-  type Transaction,
+  api, type AssetType, type Cashback, type Change, type HoldingsReview, type NetWorthLine, type Period, type PortfolioHolding,
+  type Position, type Transaction,
 } from "../api";
+import { accountLabel } from "../components/AccountField";
 import { AiStatusLine, isOnline } from "../components/AiParts";
 import { AllocationDonut, NetWorthChart } from "../components/charts";
 import { HoldingForm } from "../components/forms";
 import { Sheet } from "../components/Sheet";
-import { assetMeta, currencySymbol, dateCompact, dateLabel, money, moneyIn, quantity, seriesVar, signedMoney } from "../format";
+import {
+  assetMeta, currencySymbol, dateCompact, dateLabel, money, moneyIn, quantity, seriesVar, signedMoney, todayIso,
+} from "../format";
 import { pressRow, useAsync, useNarrow } from "../hooks";
 import { AssetIcon } from "../icons";
 import { DateInput } from "../components/DateInput";
@@ -18,8 +21,9 @@ export function Holdings({ version, onChanged }: { version: number; onChanged: (
   const [editing, setEditing] = useState<NetWorthLine | null>(null);
   const [addingTo, setAddingTo] = useState<NetWorthLine | null>(null); // another purchase of this investment
   const edit = (id: number) => setEditing(worth.data?.lines.find((l) => l.id === id) ?? null);
-  const hasCash = !!worth.data?.lines.some((l) => l.asset_type === "cash");
+  const hasCash = !!worth.data?.lines.some((l) => l.asset_type === "cash" && !l.is_card);
   const hasInvestments = !!worth.data?.lines.some(isPriced);
+  const owed = worth.data ? -worth.data.cards_cents : 0; // negative: the cards have a credit
 
   return (
     <>
@@ -32,12 +36,20 @@ export function Holdings({ version, onChanged }: { version: number; onChanged: (
                 <div className="eyebrow">Net worth</div>
                 {worth.data && <div className="hero">{money(worth.data.total_cents)}</div>}
               </div>
-              {worth.data && hasCash && (
-                <div className="liquid" title="Every cash account together: what you could spend right now">
-                  <div className="eyebrow">Liquid</div>
-                  <div className="tile-value">{money(worth.data.liquid_cents)}</div>
-                </div>
-              )}
+              <div className="worth-side">
+                {worth.data && hasCash && (
+                  <div className="liquid" title="Every cash account together: what you could spend right now">
+                    <div className="eyebrow">Liquid</div>
+                    <div className="tile-value">{money(worth.data.liquid_cents)}</div>
+                  </div>
+                )}
+                {owed !== 0 && (
+                  <div className="liquid" title="Every credit card together: what you owe on them now">
+                    <div className="eyebrow">{owed > 0 ? "Owed on cards" : "Card credit"}</div>
+                    <div className="tile-value">{money(Math.abs(owed))}</div>
+                  </div>
+                )}
+              </div>
             </div>
             {worth.error && <p className="message error">{worth.error}</p>}
             {worth.data ? (
@@ -48,6 +60,12 @@ export function Holdings({ version, onChanged }: { version: number; onChanged: (
                 <div style={{ marginTop: 12 }}>
                   <AllocationDonut worth={worth.data} />
                 </div>
+                {owed > 0 && (
+                  <p className="hint" style={{ margin: "10px 0 0" }}>
+                    The ring is what you own. Net worth is that minus the {money(owed)} you owe on your
+                    card{worth.data.lines.filter((l) => l.is_card).length > 1 ? "s" : ""}.
+                  </p>
+                )}
               </>
             ) : (
               !worth.error && <div className="hero subtle">…</div>
@@ -386,7 +404,14 @@ function HoldingsAi() {
    is one row; opening it lists each purchase (click one to edit it). A cash
    account opens to what moved it (click a transaction to edit it). */
 
-const TYPE_ORDER: AssetType[] = ["cash", "stock", "crypto", "gold", "other"];
+/* Credit cards are cash accounts, but they hold what you owe, so they get a
+   group of their own right after the bank accounts. */
+type Group = AssetType | "card";
+const GROUP_ORDER: Group[] = ["cash", "card", "stock", "crypto", "gold", "other"];
+const groupOf = (line: NetWorthLine): Group => (line.is_card ? "card" : line.asset_type);
+const groupLabel = (group: Group) => (group === "card" ? "Credit cards" : assetMeta(group).label);
+// Cards aren't in the ring (it's what you own), so their dot is the neutral gray.
+const groupColor = (group: Group) => (group === "card" ? "var(--other)" : seriesVar(assetMeta(group).slot));
 
 /** A table row: one account / other holding, or one investment with all its purchases. */
 interface Row {
@@ -408,8 +433,8 @@ function HoldingsTable({
   const columns = useNarrow() ? 3 : 4;
   if (!lines.length) return <p className="empty">Nothing here yet. Add your first holding on the right.</p>;
 
-  const groups = TYPE_ORDER.map((type) => {
-    const ofType = lines.filter((l) => l.asset_type === type);
+  const groups = GROUP_ORDER.map((type) => {
+    const ofType = lines.filter((l) => groupOf(l) === type);
     const rows: Row[] = [];
     for (const line of ofType) {
       const key = isPriced(line) ? positionKey(line) : `holding:${line.id}`;
@@ -435,14 +460,13 @@ function HoldingsTable({
           </tr>
         </thead>
         {groups.map((group) => {
-          const meta = assetMeta(group.type);
           const subtotal = group.lines.reduce((sum, l) => sum + (l.value_cents ?? 0), 0);
           return (
             <tbody key={group.type} className="holding-group">
               <tr className="group-row">
                 <th colSpan={columns - 1} scope="rowgroup">
-                  <span className="swatch" style={{ background: seriesVar(meta.slot) }} />
-                  {meta.label}
+                  <span className="swatch" style={{ background: groupColor(group.type) }} />
+                  {groupLabel(group.type)}
                   <span className="subtle"> · {group.rows.length}</span>
                 </th>
                 <th className="right num">{money(subtotal)}</th>
@@ -495,7 +519,7 @@ function HoldingRow({
       >
         <td>
           <div className="holding-name">
-            <AssetIcon type={line.asset_type} size={32} />
+            <AssetIcon type={groupOf(line)} size={32} />
             <div>
               {line.name}
               {line.symbol && line.symbol !== line.name && line.asset_type !== "gold" && (
@@ -503,7 +527,7 @@ function HoldingRow({
               )}
               {lines.length > 1 && <div className="subtle">{lines.length} purchases</div>}
               {note && <div className="subtle">{note}</div>}
-              {line.asset_type === "cash" && <BalanceNote line={line} />}
+              {line.is_card ? <CardNote line={line} /> : line.asset_type === "cash" && <BalanceNote line={line} />}
             </div>
           </div>
         </td>
@@ -569,9 +593,11 @@ function Activity({ line, onEdit, onChanged, version }: { line: NetWorthLine; on
   const activity = useAsync(() => api.holdingActivity(line.id), [line.id, version]);
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
   const [openError, setOpenError] = useState<string | null>(null);
+  const [sheet, setSheet] = useState<"pay" | "cashout" | null>(null);
   const own = (cents: number) => moneyIn(cents, line.currency);
   const data = activity.data;
   const cash = line.asset_type === "cash";
+  const card = line.is_card;
   const openTransaction = (id: number) => {
     setOpenError(null);
     api.getTransaction(id).then(setEditingTx, (e: Error) => setOpenError(e.message));
@@ -581,21 +607,36 @@ function Activity({ line, onEdit, onChanged, version }: { line: NetWorthLine; on
   const marker = data?.balance && (
     <li key="balance" className="activity-item balance-marker">
       <span className="activity-date">{dateCompact(data.balance.date)}</span>
-      <span className="activity-main">Balance set to {own(data.balance.amount_cents ?? 0)}</span>
+      <span className="activity-main">
+        {card ? `Owed set to ${own(-(data.balance.amount_cents ?? 0))}` : `Balance set to ${own(data.balance.amount_cents ?? 0)}`}
+      </span>
       <span />
     </li>
   );
+  const saved = () => {
+    setSheet(null);
+    onChanged();
+  };
 
   return (
     <div className="activity">
       <div className="activity-head">
         <strong>{cash ? "Activity" : line.name}</strong>
-        <button type="button" className="btn btn-small" onClick={onEdit}>Edit {cash ? "account" : "holding"}</button>
+        <div className="activity-actions">
+          {card && <button type="button" className="btn btn-small" onClick={() => setSheet("pay")}>Pay card</button>}
+          {card && <button type="button" className="btn btn-small" onClick={() => setSheet("cashout")}>Cash out</button>}
+          <button type="button" className="btn btn-small" onClick={onEdit}>Edit {card ? "card" : cash ? "account" : "holding"}</button>
+        </div>
       </div>
       {activity.error && <p className="message error">{activity.error}</p>}
       {openError && <p className="message error">{openError}</p>}
+      {data?.cashback && <CashbackPanel cashback={data.cashback} currency={line.currency} onOpen={openTransaction} />}
       {data && cash && !data.items.length && !data.balance && (
-        <p className="hint" style={{ margin: 0 }}>Nothing linked yet. When you add a transaction, choose this account under “Paid from”.</p>
+        <p className="hint" style={{ margin: 0 }}>
+          {card
+            ? "No purchases on this card yet. When you add one, choose this card under “Paid from”."
+            : "Nothing linked yet. When you add a transaction, choose this account under “Paid from”."}
+        </p>
       )}
       {data && (data.items.length > 0 || data.balance) && (
         <ol className="activity-list">
@@ -630,7 +671,13 @@ function Activity({ line, onEdit, onChanged, version }: { line: NetWorthLine; on
         </ol>
       )}
       {data && cash && data.items.some((i) => !i.counted) && (
-        <p className="hint" style={{ margin: 0 }}>Greyed items came before the balance was set, so they're already in it.</p>
+        <p className="hint" style={{ margin: 0 }}>
+          Greyed items came before the {card ? "amount owed" : "balance"} was set, so they're already in it.
+        </p>
+      )}
+      {sheet === "pay" && <PayCardSheet card={line} version={version} onClose={() => setSheet(null)} onSaved={saved} />}
+      {sheet === "cashout" && (
+        <CashOutSheet card={line} version={version} onClose={() => setSheet(null)} onSaved={saved} />
       )}
       {editingTx && (
         <EditTransactionSheet
@@ -703,6 +750,208 @@ function PurchaseSheet({ of, onClose, onSaved }: { of: NetWorthLine; onClose: ()
   );
 }
 
+/* ------------------------------------------------------------------ credit cards
+   A card's balance is what you owe (a negative number), so purchases on it
+   push it down and payments from your bank bring it back up. */
+
+/** "1.5% cash back · Updated Nov 30 · $45.00 more owed since" -- in the card's currency. */
+function CardNote({ line }: { line: NetWorthLine }) {
+  const own = (cents: number) => moneyIn(cents, line.currency);
+  const parts: string[] = [];
+  if (line.cashback_pct !== null) parts.push(`${line.cashback_pct}% cash back`);
+  if (line.currency !== "USD" && line.balance_cents !== null) parts.push(`${own(-line.balance_cents)} owed`);
+  if (line.balance_as_of) {
+    parts.push(`Updated ${dateLabel(line.balance_as_of)}`);
+    const change = line.balance_change_cents;
+    if (change < 0) parts.push(`${own(-change)} more owed since`);
+    else if (change > 0) parts.push(`${own(change)} paid down since`);
+  }
+  return parts.length ? <div className="subtle">{parts.join(" · ")}</div> : null;
+}
+
+/** A card's cash back: what it has earned on the purchases you've added with
+    it (estimated at its rate), and what you've actually cashed out. */
+function CashbackPanel({ cashback: c, currency, onOpen }: { cashback: Cashback; currency: string; onOpen: (id: number) => void }) {
+  const own = (cents: number) => moneyIn(cents, currency);
+  const year = todayIso().slice(0, 4);
+  const stat = (label: string, value: string, under?: string) => (
+    <div>
+      <dt>{label}</dt>
+      <dd className="num">{value}</dd>
+      {under && <dd className="subtle">{under}</dd>}
+    </div>
+  );
+  return (
+    <section className="cashback" aria-label="Cash back">
+      <div className="cashback-head">
+        <strong>Cash back</strong>
+        <span className="subtle">{c.pct !== null ? `${c.pct}% on every purchase` : "Rate not set"}</span>
+      </div>
+      <dl className="cashback-stats">
+        {c.pct !== null && stat(
+          c.last_cashout ? "Since cashing out" : "Earned so far",
+          own(c.since_earned_cents ?? 0),
+          `on ${own(c.since_spent_cents)} of purchases`,
+        )}
+        {c.pct !== null && stat("This month", own(c.month_earned_cents ?? 0), `on ${own(c.month_spent_cents)}`)}
+        {c.pct !== null && stat(`In ${year}`, own(c.year_earned_cents ?? 0), `on ${own(c.year_spent_cents)}`)}
+        {stat(
+          `Cashed out in ${year}`,
+          own(c.cashed_out_year_cents),
+          c.cashed_out_cents !== c.cashed_out_year_cents ? `${own(c.cashed_out_cents)} in all` : undefined,
+        )}
+      </dl>
+      {c.pct === null ? (
+        <p className="hint" style={{ margin: 0 }}>Add the card's cash back % under Edit card to see what you earn on purchases.</p>
+      ) : (
+        <p className="hint" style={{ margin: 0 }}>
+          Earned is an estimate from the purchases you've added with this card. Your card's app has the exact amount.
+        </p>
+      )}
+      {c.cashouts.length > 0 && (
+        <ol className="activity-list">
+          {c.cashouts.slice(0, 5).map((o) => (
+            <li key={o.id} className="activity-item pressable" aria-label="Edit this cash-out" {...pressRow(() => onOpen(o.id))}>
+              <span className="activity-date">{dateCompact(o.date)}</span>
+              <span className="activity-main">
+                {o.statement_credit ? "Statement credit" : o.into ? `Cashed out to ${o.into}` : "Cashed out"}
+              </span>
+              <span className="num amount-income" style={{ whiteSpace: "nowrap" }}>
+                +{own(o.amount_cents)}
+                <span className="row-chevron" aria-hidden="true">›</span>
+              </span>
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
+  );
+}
+
+/** Pay the card from a bank account: a transfer, not spending (the purchases already counted). */
+function PayCardSheet({ card, version, onClose, onSaved }: { card: NetWorthLine; version: number; onClose: () => void; onSaved: () => void }) {
+  const holdings = useAsync(api.holdings, [version]);
+  const banks = (holdings.data ?? []).filter((h) => h.asset_type === "cash" && !h.is_card);
+  const owed = card.balance_cents !== null ? -card.balance_cents : 0;
+  const [from, setFrom] = useState<number | null>(null);
+  const [amount, setAmount] = useState(owed > 0 ? (owed / 100).toFixed(2) : "");
+  const [date, setDate] = useState(todayIso());
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const source = banks.find((b) => b.id === from) ?? banks[0];
+
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await api.addTransfer({ from_account_id: source.id, to_account_id: card.id, amount, occurred_on: date, note: "Card payment" });
+      onSaved();
+    } catch (e) {
+      setError((e as Error).message);
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Sheet title={`Pay ${card.name}`} onClose={onClose}>
+      {holdings.data && !source ? (
+        <p className="hint" style={{ margin: 0 }}>Add your bank account on the Holdings page first, so the payment has somewhere to come from.</p>
+      ) : source && (
+        <form className="form" onSubmit={save}>
+          <label className="field">
+            <span>Paid from</span>
+            <select value={source.id} onChange={(e) => setFrom(Number(e.target.value))}>
+              {banks.map((b) => <option key={b.id} value={b.id}>{accountLabel(b)}</option>)}
+            </select>
+          </label>
+          <div className="field-row">
+            <label className="field">
+              <span>Amount</span>
+              <div className="money-input">
+                <i>{currencySymbol(source.currency)}</i>
+                <input type="text" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0.00" required autoFocus />
+              </div>
+            </label>
+            <label className="field">
+              <span>Date</span>
+              <DateInput value={date} onChange={setDate} />
+            </label>
+          </div>
+          <p className="hint" style={{ margin: 0 }}>
+            {owed > 0 ? `You owe ${moneyIn(owed, card.currency)} now. ` : ""}
+            A payment moves money from your bank to the card. It isn't new spending: the purchases already counted when
+            you made them.
+          </p>
+          {error && <p className="message error" style={{ margin: 0 }}>{error}</p>}
+          <button className="btn btn-primary" type="submit" disabled={busy}>{busy ? "Paying…" : "Record payment"}</button>
+        </form>
+      )}
+    </Sheet>
+  );
+}
+
+/** Cash back you cashed out: income into a bank account, or a statement credit on the card. */
+function CashOutSheet({ card, version, onClose, onSaved }: { card: NetWorthLine; version: number; onClose: () => void; onSaved: () => void }) {
+  const holdings = useAsync(api.holdings, [version]);
+  // Same currency as the card, so the amount means the same thing on both ends.
+  const banks = (holdings.data ?? []).filter((h) => h.asset_type === "cash" && !h.is_card && h.currency === card.currency);
+  const [amount, setAmount] = useState("");
+  const [date, setDate] = useState(todayIso());
+  const [into, setInto] = useState<string | null>(null); // an account id, or "none"
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const chosen = into ?? String(banks[0]?.id ?? card.id);
+
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      await api.cashOut(card.id, { amount, occurred_on: date, account_id: chosen === "none" ? null : Number(chosen) });
+      onSaved();
+    } catch (e) {
+      setError((e as Error).message);
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Sheet title={`Cash out from ${card.name}`} onClose={onClose}>
+      <form className="form" onSubmit={save}>
+        <div className="field-row">
+          <label className="field">
+            <span>Amount</span>
+            <div className="money-input">
+              <i>{currencySymbol(card.currency)}</i>
+              <input type="text" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0.00" required autoFocus />
+            </div>
+          </label>
+          <label className="field">
+            <span>Date</span>
+            <DateInput value={date} onChange={setDate} />
+          </label>
+        </div>
+        <label className="field">
+          <span>Where it went</span>
+          <select value={chosen} onChange={(e) => setInto(e.target.value)}>
+            {banks.map((b) => <option key={b.id} value={b.id}>{accountLabel(b)}</option>)}
+            <option value={card.id}>This card, as a statement credit</option>
+            <option value="none">Not one of my accounts</option>
+          </select>
+        </label>
+        <p className="hint" style={{ margin: 0 }}>
+          {chosen === String(card.id)
+            ? "A statement credit lowers what you owe on the card."
+            : "It's added as income (Cash back), so that account's balance goes up."}
+        </p>
+        {error && <p className="message error" style={{ margin: 0 }}>{error}</p>}
+        <button className="btn btn-primary" type="submit" disabled={busy}>{busy ? "Saving…" : "Record cash-out"}</button>
+      </form>
+    </Sheet>
+  );
+}
+
 /** "NT$31,650 · updated Nov 22 · −NT$350 since" -- in the account's own currency. */
 function BalanceNote({ line }: { line: NetWorthLine }) {
   const foreign = line.currency !== "USD";
@@ -721,14 +970,19 @@ function BalanceNote({ line }: { line: NetWorthLine }) {
 function EditHoldingSheet({ line, onClose, onSaved }: { line: NetWorthLine; onClose: () => void; onSaved: () => void }) {
   const priced = isPriced(line);
   const cash = line.asset_type === "cash";
+  const card = line.is_card;
   const hasSymbol = line.asset_type === "stock" || line.asset_type === "crypto";
   const [name, setName] = useState(line.name);
   const [symbol, setSymbol] = useState(line.symbol ?? "");
   const [qty, setQty] = useState(String(line.quantity));
   // Cash shows the balance now (with linked transactions), in the account's
-  // own currency; saving a new one makes that the starting point.
-  const startValue = (((cash ? line.balance_cents : line.manual_value_cents) ?? 0) / 100).toFixed(2);
+  // own currency; saving a new one makes that the starting point. A card
+  // shows what you owe (its balance, the other way round).
+  const balance = (cash ? line.balance_cents : line.manual_value_cents) ?? 0;
+  const startValue = ((card ? -balance : balance) / 100).toFixed(2);
   const [value, setValue] = useState(startValue);
+  const startPct = line.cashback_pct !== null ? String(line.cashback_pct) : "";
+  const [pct, setPct] = useState(startPct);
   const [boughtOn, setBoughtOn] = useState(line.bought_on ?? "");
   const [avgPrice, setAvgPrice] = useState(
     line.cost_basis_cents !== null && line.quantity ? (line.cost_basis_cents / 100 / line.quantity).toFixed(2) : "",
@@ -750,6 +1004,7 @@ function EditHoldingSheet({ line, onClose, onSaved }: { line: NetWorthLine; onCl
           ? { quantity: Number(qty.replace(/,/g, "")), bought_on: boughtOn, avg_price: avgPrice }
           // Only send the balance if it changed, so saving a rename doesn't reset the "as of" date.
           : value !== originalValue ? { value } : {}),
+        ...(card && pct.trim() !== startPct ? { cashback_pct: pct.trim() } : {}),
       });
       onSaved();
     } catch (e) {
@@ -808,7 +1063,7 @@ function EditHoldingSheet({ line, onClose, onSaved }: { line: NetWorthLine; onCl
           </>
         ) : (
           <label className="field">
-            <span>{cash ? "Balance today" : "Current value"}</span>
+            <span>{card ? "Owed today" : cash ? "Balance today" : "Current value"}</span>
             <div className="money-input">
               <i>{currencySymbol(line.currency)}</i>
               <input type="text" inputMode="decimal" value={value} onChange={(e) => setValue(e.target.value)} required />
@@ -816,9 +1071,20 @@ function EditHoldingSheet({ line, onClose, onSaved }: { line: NetWorthLine; onCl
             {cash && (
               <span className="hint">
                 {line.balance_as_of ? `Includes linked transactions since ${dateLabel(line.balance_as_of)}. ` : ""}
-                Change it to match your bank, and it'll follow your transactions from today.
+                {card
+                  ? "Change it to match your card's app, and it'll follow your purchases and payments from today."
+                  : "Change it to match your bank, and it'll follow your transactions from today."}
               </span>
             )}
+          </label>
+        )}
+        {card && (
+          <label className="field">
+            <span>Cash back on every purchase</span>
+            <div className="money-input percent-input">
+              <input type="text" inputMode="decimal" value={pct} onChange={(e) => setPct(e.target.value)} placeholder="1.5" />
+              <i>%</i>
+            </div>
           </label>
         )}
         {error && <p className="message error" style={{ margin: 0 }}>{error}</p>}
@@ -826,13 +1092,16 @@ function EditHoldingSheet({ line, onClose, onSaved }: { line: NetWorthLine; onCl
         <div className="sheet-danger">
           {confirmRemove ? (
             <>
-              <span className="subtle">Remove {priced ? "this purchase" : line.name}?</span>
+              <span className="subtle">
+                Remove {priced ? "this purchase" : line.name}?
+                {cash && " Its transactions stay; they just won't be linked to it."}
+              </span>
               <button type="button" className="btn btn-small btn-danger" onClick={remove} disabled={busy}>Remove</button>
               <button type="button" className="btn btn-small" onClick={() => setConfirmRemove(false)}>Keep</button>
             </>
           ) : (
             <button type="button" className="btn-link danger-link" onClick={() => setConfirmRemove(true)}>
-              {priced ? "Remove this purchase" : "Remove holding"}
+              {priced ? "Remove this purchase" : card ? "Remove card" : "Remove holding"}
             </button>
           )}
         </div>

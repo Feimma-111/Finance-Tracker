@@ -293,7 +293,8 @@ Every endpoint except `/api/auth/...` requires a signed-in session.
 | GET | `/api/reports/purchases?category=&month=` | one category's spending, grouped by purchase |
 | GET / POST | `/api/holdings` | list / add |
 | PATCH / DELETE | `/api/holdings/{id}` | change name, symbol (for every purchase of that investment), quantity, value, purchase date, or price paid / remove |
-| GET | `/api/holdings/{id}/activity` | an account's transactions and transfers, or an investment's purchase |
+| GET | `/api/holdings/{id}/activity` | an account's transactions and transfers, or an investment's purchase; a card's also has its cash back |
+| POST | `/api/holdings/{id}/cashouts` | cash back cashed out from a card: income into an account, or a statement credit on the card |
 | GET | `/api/quotes/{symbol}` | live price (used to check tickers) |
 | GET | `/api/net-worth` | value everything (cash accounts with their linked transactions), liquid total; records today's snapshot |
 | GET | `/api/portfolio?period=` | investment gains since buying, over 1W–All, and today, plus the chart; each purchase and each investment (purchases grouped) |
@@ -544,6 +545,27 @@ it already; ones dated in the future count once their day comes. When your
 bank and the app drift apart, enter the bank's number again and it starts over
 from there.
 
+**Credit cards.** Add a card under **Add a holding → Card** with what you owe
+today (from the card's app) and its **cash back** on every purchase, e.g.
+1.5%. A card works like a bank account whose balance is what you owe:
+
+- When you add a purchase, pick the card under **Paid from**. It counts as
+  spending that day, and what you owe goes up. A refund is income paid into
+  the card.
+- **Pay card** (open the card on the Holdings page) records a payment from your
+  bank. It's a transfer, not spending, because the purchases already counted.
+- Net worth subtracts what you owe. **Liquid** stays your bank accounts only,
+  and **Owed on cards** is shown next to it on the Holdings page and the Home
+  screen.
+
+The card's dropdown shows its **cash back**: what you've earned since you last
+cashed out, this month, and this year. These are estimates at the card's rate
+from the purchases you've added with it; your card's app has the exact amount.
+**Cash out** records what you actually got. It's income in the *Cash back*
+category paid into the account you pick, or a statement credit on the card
+that lowers what you owe. The card adds up what you've cashed out this year.
+The AI savings check is told what you owe and what the card earns.
+
 **Investments.** For stocks, crypto, and gold, add **when you bought it** and
 the **price you paid**. The Holdings page then shows, like Robinhood:
 
@@ -728,6 +750,7 @@ paused. Stopping a rule keeps the transactions it already created.
 - [x] Ranked savings goals: an account's money fills the top goal first, shown as one bar, a color per goal
 - [x] A Mac app with the $ icon (`deploy/make-mac-app.sh`), instead of the .command file
 - [x] How often you're paid: the AI plans per paycheck, and goals show what they need from each one
+- [x] Credit cards: what you owe, paying them off, and the cash back you earn and cash out
 - [ ] Next: move to an always-on Raspberry Pi ([plan](docs/raspberry-pi.md))
 - [ ] Later: Wake-on-LAN to turn the PC on from the app
 

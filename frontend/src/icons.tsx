@@ -66,15 +66,17 @@ export function CategoryIcon({ category, hint, size = 36 }: { category: string; 
   );
 }
 
-const ASSET_ICONS: Record<AssetType, { emoji: string; tint: Tint }> = {
+const ASSET_ICONS: Record<AssetType | "card", { emoji: string; tint: Tint }> = {
   cash: { emoji: "🏦", tint: "blue" },
+  card: { emoji: "💳", tint: "purple" },
   stock: { emoji: "📈", tint: "orange" },
   crypto: { emoji: "🪙", tint: "teal" },
   gold: { emoji: "🥇", tint: "yellow" },
   other: { emoji: "📦", tint: "pink" },
 };
 
-export function AssetIcon({ type, size = 36 }: { type: AssetType; size?: number }) {
+/** An asset type's icon; "card" is a credit card (a cash account that holds what you owe). */
+export function AssetIcon({ type, size = 36 }: { type: AssetType | "card"; size?: number }) {
   const icon = ASSET_ICONS[type];
   return (
     <span className={`icon-tile tint-${icon.tint}`} style={{ width: size, height: size, fontSize: size * 0.5 }} aria-hidden="true">

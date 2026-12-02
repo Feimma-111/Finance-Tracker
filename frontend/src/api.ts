@@ -267,6 +267,24 @@ export interface Holding {
   cost_basis_cents: number | null; // investments: total paid for the quantity held
   balance_as_of: string | null; // cash: the day the balance was checked
   currency: string; // cash: the balance's currency
+  is_card: boolean; // a credit card: a cash account whose balance is what you owe (negative)
+  cashback_pct: number | null; // a card's cash back on every purchase, e.g. 1.5
+}
+
+/** A card's cash back, in the card's currency. "Earned" is estimated from the
+    purchases linked to it (null until its rate is set); "cashed out" is real. */
+export interface Cashback {
+  pct: number | null;
+  month_spent_cents: number;
+  month_earned_cents: number | null;
+  year_spent_cents: number;
+  year_earned_cents: number | null;
+  since_spent_cents: number; // since the last cash-out (everything, if none)
+  since_earned_cents: number | null; // roughly what's waiting to be cashed out
+  last_cashout: string | null;
+  cashed_out_year_cents: number;
+  cashed_out_cents: number;
+  cashouts: { id: number; date: string; amount_cents: number; into: string | null; statement_credit: boolean }[];
 }
 
 export interface NetWorthLine extends Holding {
@@ -292,6 +310,7 @@ export interface HoldingActivity {
   holding: Holding;
   items: ActivityItem[];
   balance: { date: string; amount_cents: number | null } | null; // when the balance was last entered
+  cashback: Cashback | null; // credit cards only
 }
 
 /** A monthly spending cap on one category. Amounts are USD cents unless noted. */
@@ -328,7 +347,8 @@ export interface TransferItem {
 
 export interface NetWorth {
   total_cents: number;
-  liquid_cents: number; // every cash account together
+  liquid_cents: number; // every cash account together (not credit cards)
+  cards_cents: number; // every credit card together: negative = what you owe
   complete: boolean;
   change_cents: number | null;
   change_since: string | null;
@@ -367,6 +387,8 @@ export interface NewHolding {
   bought_on?: string;
   avg_price?: string; // price paid per share / unit
   currency?: string; // cash accounts
+  is_card?: boolean; // a credit card (asset_type "cash"): value is what you owe
+  cashback_pct?: string; // a card's cash back on every purchase, e.g. "1.5"
 }
 
 export type Period = "1W" | "1M" | "3M" | "YTD" | "1Y" | "ALL";
@@ -555,9 +577,15 @@ export const api = {
   addHolding: (body: NewHolding) => request<Holding>("/api/holdings", json("POST", body)),
   updateHolding: (
     id: number,
-    body: { quantity?: number; value?: string; name?: string; symbol?: string; bought_on?: string; avg_price?: string },
+    body: {
+      quantity?: number; value?: string; name?: string; symbol?: string; bought_on?: string; avg_price?: string;
+      cashback_pct?: string;
+    },
   ) =>
     request<Holding>(`/api/holdings/${id}`, json("PATCH", body)),
+  /** Cash back you cashed out from a card, into an account (or the card itself: a statement credit). */
+  cashOut: (cardId: number, body: { amount: string; occurred_on: string; account_id: number | null }) =>
+    request<{ transaction: Transaction; cashback: Cashback }>(`/api/holdings/${cardId}/cashouts`, json("POST", body)),
   removeHolding: (id: number) => request<void>(`/api/holdings/${id}`, { method: "DELETE" }),
   quote: (symbol: string) => request<Quote>(`/api/quotes/${encodeURIComponent(symbol)}`),
 

@@ -42,6 +42,7 @@ from .models import (
     shift_month,
     to_home_cents,
 )
+from .cards import card_cashback, describe_cards
 from .paycheck import describe_pay_schedule, describe_paycheck, next_payday, next_paycheck, pay_schedule
 from .portfolio import Return, account_balances, close_on, combine, holding_returns, period_start, position_key
 from .prices import PriceService, PriceUnavailable
@@ -651,7 +652,10 @@ def holdings_facts(store: Store, service: PriceService, today: date) -> str:
     report = value_holdings(holdings, service.quote, balances, fx=service.fx_rate)
     invested = [line for line in report.lines if line.holding.asset_type.is_market_priced and line.value_cents is not None]
     invested_total = sum(line.value_cents for line in invested)
-    cash_total = sum(line.value_cents or 0 for line in report.lines if line.holding.asset_type is AssetType.CASH)
+    cash_total = sum(line.value_cents or 0 for line in report.lines
+                     if line.holding.asset_type is AssetType.CASH and not line.holding.is_card)
+    owed = -sum(line.value_cents or 0 for line in report.lines if line.holding.is_card)  # negative = a credit
+    owned = report.total_cents + owed  # everything you own, before what you owe on cards
 
     periods = (("1 week", "1W"), ("1 month", "1M"), ("3 months", "3M"), ("1 year", "1Y"))
     if not invested:
@@ -722,11 +726,14 @@ def holdings_facts(store: Store, service: PriceService, today: date) -> str:
         lines.append("By type: " + ", ".join(
             f"{t.value} {v / invested_total * 100:.0f}%" for t, v in sorted(by_type.items(), key=lambda kv: -kv[1])
         ))
-    if report.total_cents > 0:
-        lines.append(
-            f"Net worth: {format_money(report.total_cents)}. Cash accounts: {format_money(cash_total)} "
-            f"({cash_total / report.total_cents * 100:.0f}%). Investments: {invested_total / report.total_cents * 100:.0f}%."
-        )
+    if owned > 0:
+        # Shares are of what you own; what's owed on cards is taken off after.
+        of = " of what you own" if owed > 0 else ""
+        text = (f"Net worth: {format_money(report.total_cents)}. Cash accounts: {format_money(cash_total)} "
+                f"({cash_total / owned * 100:.0f}%{of}). Investments: {invested_total / owned * 100:.0f}%{of}.")
+        if owed > 0:
+            text += f" Owed on credit cards: {format_money(owed)}, already taken out of net worth."
+        lines.append(text)
 
     # The market, computed from the same daily closes.
     market = list(MARKET_INDEXES)
@@ -984,12 +991,18 @@ def savings_facts(store: Store, service: PriceService, today: date) -> str:
     # ---- cash now
     cash = [h for h in store.holdings() if h.asset_type is AssetType.CASH]
     balances = account_balances(cash, store.account_changes(today))
-    liquid = value_holdings(cash, service.quote, balances, fx=service.fx_rate)
+    liquid = value_holdings([h for h in cash if not h.is_card], service.quote, balances, fx=service.fx_rate)
     cash_line = f"Cash in your accounts right now: {format_money(liquid.total_cents)}"
     if paycheck_line and upcoming and pay_rate:
         after = liquid.total_cents + to_home_cents(upcoming.total_cents, pay_rate)
         cash_line += f" ({format_money(after)} once your next paycheck is in, before any spending until then)"
     lines.append(cash_line + ".")
+    # Credit cards: what you owe (already spending, so paying it isn't new spending) and the cash back.
+    card_list = [h for h in cash if h.is_card]
+    if card_list:
+        owed = value_holdings(card_list, service.quote, balances, fx=service.fx_rate)
+        lines += describe_cards([(line.holding, line.value_cents or 0, card_cashback(store, line.holding, today))
+                                 for line in owed.lines], today)
 
     # ---- goals
     goals = store.goals()

@@ -124,9 +124,14 @@ export function Dashboard({ version, onChanged }: { version: number; onChanged: 
                 <>
                   <div className="hero">{money(worth.data.worth.total_cents)}</div>
                   <NetWorthDelta change={worth.data.worth.change_cents} since={worth.data.worth.change_since} />
-                  {worth.data.worth.lines.some((l) => l.asset_type === "cash") && (
+                  {worth.data.worth.lines.some((l) => l.asset_type === "cash" && !l.is_card) && (
                     <div className="delta" title="Every cash account together: what you could spend right now">
                       Liquid <strong className="num">{money(worth.data.worth.liquid_cents)}</strong>
+                    </div>
+                  )}
+                  {worth.data.worth.cards_cents < 0 && (
+                    <div className="delta" title="Every credit card together: what you owe on them now">
+                      Owed on cards <strong className="num">{money(-worth.data.worth.cards_cents)}</strong>
                     </div>
                   )}
                   {!worth.data.worth.complete && (

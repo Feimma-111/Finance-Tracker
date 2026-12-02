@@ -234,8 +234,19 @@ UPDATE savings_goals SET color = (
 );
 """
 
+# Version 11: credit cards. A card is a cash account whose balance is what you
+# owe (negative), so purchases, payments and refunds move it like any account.
+# Cash back you cash out is income that points back at the card it came from.
+SCHEMA_V11 = """
+ALTER TABLE holdings ADD COLUMN is_card INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE holdings ADD COLUMN cashback_pct REAL;                  -- a card's cash back on every purchase
+ALTER TABLE transactions ADD COLUMN cashback_card_id INTEGER
+    REFERENCES holdings(id) ON DELETE SET NULL;                     -- income: cash back from this card
+CREATE INDEX transactions_by_cashback_card ON transactions (cashback_card_id);
+"""
+
 MIGRATIONS: Tuple[str, ...] = (SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8,
-                               SCHEMA_V9, SCHEMA_V10)
+                               SCHEMA_V9, SCHEMA_V10, SCHEMA_V11)
 
 # Safety valve: never create more than this many transactions in one catch-up.
 MAX_CATCH_UP = 1000
@@ -594,8 +605,8 @@ class Store:
             """
             INSERT INTO transactions
                 (description, amount_cents, kind, category_id, occurred_on, recurring_id, account_id,
-                 currency, original_cents)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                 currency, original_cents, cashback_card_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 tx.description.strip(),
@@ -607,6 +618,7 @@ class Store:
                 tx.account_id,
                 tx.currency,
                 tx.original_cents,
+                tx.cashback_card_id,
             ),
         )
         return cursor.lastrowid
@@ -1014,8 +1026,8 @@ class Store:
                 """
                 INSERT INTO holdings (asset_type, name, symbol, quantity, manual_value_cents,
                                       bought_on, cost_basis_cents, balance_as_of, currency,
-                                      balance_mark, balance_set_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(id), 0) FROM transactions), ?)
+                                      balance_mark, balance_set_at, is_card, cashback_pct)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(id), 0) FROM transactions), ?, ?, ?)
                 """,
                 (
                     holding.asset_type.value,
@@ -1028,6 +1040,8 @@ class Store:
                     holding.balance_as_of.isoformat() if holding.balance_as_of else None,
                     holding.currency,
                     _utc_now_precise(),
+                    int(holding.is_card),
+                    holding.cashback_pct,
                 ),
             )
         return cursor.lastrowid
@@ -1053,11 +1067,14 @@ class Store:
         bought_on: Optional[date] = None,
         cost_basis_cents: Optional[int] = None,
         balance_as_of: Optional[date] = None,
+        cashback_pct: Optional[float] = None,
         clear: Sequence[str] = (),
     ) -> bool:
         """Change the fields given; ``clear`` names fields to empty
-        ("bought_on", "cost_basis_cents")."""
+        ("bought_on", "cost_basis_cents", "cashback_pct")."""
         changes: dict = {}
+        if cashback_pct is not None:
+            changes["cashback_pct"] = cashback_pct
         if quantity is not None:
             changes["quantity"] = quantity
         if manual_value_cents is not None:
@@ -1076,7 +1093,7 @@ class Store:
                 "SELECT COALESCE(MAX(id), 0) FROM transactions").fetchone()[0]
             changes["balance_set_at"] = _utc_now_precise()
         for column in clear:
-            if column not in ("bought_on", "cost_basis_cents"):
+            if column not in ("bought_on", "cost_basis_cents", "cashback_pct"):
                 raise ValueError(f"can't clear {column}")
             changes[column] = None
         if not changes:
@@ -1210,6 +1227,31 @@ class Store:
         # Newest first; on the day the balance was entered, items in it go below the ones after it.
         items.sort(key=lambda i: (i["date"], i["counted"], i["id"]), reverse=True)
         return items[:limit]
+
+    # ----------------------------------------------------------- credit cards
+
+    def card_charges(self, card_id: int) -> List[Tuple[int, date, int]]:
+        """[(id, day, cents)]: what was charged to a card, in its currency --
+        purchases positive, refunds negative. Cash back put back on the card
+        (a statement credit) isn't a refund, so it's left out. Payments are
+        transfers, so they aren't here either."""
+        rows = self.conn.execute(
+            """
+            SELECT id, occurred_on,
+                   CASE kind WHEN 'expense' THEN 1 ELSE -1 END * COALESCE(original_cents, amount_cents) AS cents
+            FROM transactions
+            WHERE account_id = ? AND cashback_card_id IS NULL
+            """,
+            (card_id,),
+        )
+        return [(row["id"], date.fromisoformat(row["occurred_on"]), row["cents"]) for row in rows]
+
+    def cashouts(self, card_id: int) -> List[Transaction]:
+        """Cash back you cashed out from a card, newest first."""
+        rows = self.conn.execute(
+            _TX_SELECT + " WHERE t.cashback_card_id = ? ORDER BY t.occurred_on DESC, t.id DESC", (card_id,)
+        )
+        return [_row_to_transaction(row) for row in rows]
 
     # ---------------------------------------------------------- savings goals
 
@@ -1410,7 +1452,7 @@ class Store:
 
 _TX_SELECT = """
     SELECT t.id, t.description, t.amount_cents, t.kind, t.occurred_on, t.recurring_id,
-           t.account_id, t.currency, t.original_cents, c.name AS category
+           t.account_id, t.currency, t.original_cents, t.cashback_card_id, c.name AS category
     FROM transactions t JOIN categories c ON c.id = t.category_id
 """
 
@@ -1452,6 +1494,7 @@ def _row_to_transaction(row: sqlite3.Row) -> Transaction:
         account_id=row["account_id"],
         currency=row["currency"],
         original_cents=row["original_cents"],
+        cashback_card_id=row["cashback_card_id"],
     )
 
 
@@ -1496,4 +1539,6 @@ def _row_to_holding(row: sqlite3.Row) -> Holding:
         cost_basis_cents=row["cost_basis_cents"],
         balance_as_of=date.fromisoformat(row["balance_as_of"]) if row["balance_as_of"] else None,
         currency=row["currency"],
+        is_card=bool(row["is_card"]),
+        cashback_pct=row["cashback_pct"],
     )

@@ -6,10 +6,15 @@ import { useAsync } from "../hooks";
 
 const LAST_KEY = "finance-tracker:last-account";
 
-/** Your cash accounts (cash holdings), newest data on every change. */
+/** Your cash accounts (cash holdings) and credit cards, newest data on every change. */
 export function useCashAccounts(version?: number): Holding[] {
   const list = useAsync(api.holdings, [version]);
   return (list.data ?? []).filter((h) => h.asset_type === "cash");
+}
+
+/** How an account reads in a list: "Checking", "Sapphire (card)", "Taiwan (TWD)". */
+export function accountLabel(a: Holding): string {
+  return `${a.name}${a.is_card ? " (card)" : ""}${a.currency !== "USD" ? ` (${a.currency})` : ""}`;
 }
 
 /** The account used last on this device, or the first one. */
@@ -51,7 +56,7 @@ export function AccountField({
       <span>{kind === "income" ? "Paid into" : "Paid from"}</span>
       <select value={value === null ? "" : String(value)} onChange={(e) => onChange(e.target.value ? Number(e.target.value) : null)}>
         {accounts.map((a) => (
-          <option key={a.id} value={a.id}>{a.name}{a.currency !== "USD" ? ` (${a.currency})` : ""}</option>
+          <option key={a.id} value={a.id}>{accountLabel(a)}</option>
         ))}
         <option value="">Not from my accounts</option>
       </select>
