@@ -138,7 +138,7 @@ export function FocusReview({
               </button>
             </div>
           )}
-          {busy && <p className="hint">Asking the model on your PC. This usually takes 5–30 seconds.</p>}
+          {busy && <p className="hint">Asking the model. This usually takes 5–30 seconds.</p>}
           {error && <p className="message error" style={{ margin: 0 }}>{error}</p>}
           {result ? (
             <div className={`ai-review ${busy ? "refreshing" : ""}`}>

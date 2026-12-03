@@ -476,6 +476,7 @@ details.table-view table { margin-top: 8px; }
 .setting-row { display: grid; gap: 10px; }
 .setting-row + .setting-row { margin-top: 22px; padding-top: 22px; border-top: 0.5px solid var(--grid); }
 .setting-row h3 { margin: 0; font-size: 17px; font-weight: 600; letter-spacing: -0.01em; }
+.setting-row .setting-subhead { margin: 8px 0 0; font-size: 15px; font-weight: 600; }
 .inline-form { display: flex; gap: 8px; flex-wrap: wrap; }
 .inline-form input { flex: 1 1 200px; width: auto; }
 code, code.path { font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px; }

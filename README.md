@@ -197,7 +197,8 @@ Net worth is everything you own minus what you owe on cards.
   - A display currency.
   - **Travel mode**, which makes new transactions start in an account in
     another currency.
-- **AI analyst:** where Ollama is, and which model to use.
+- **AI analyst:** where Ollama is and which model to use, plus an optional
+  backup Ollama for when that computer is off.
 - **Backups:** back up now, or download a full copy of the database.
 - **Passcode:** change it, or lock now.
 
@@ -242,7 +243,48 @@ written to the database.
 4. In the app, open **Settings → AI analyst**, enter `http://100.x.y.z:11434`,
    and pick the model.
 
-When that computer is off, the panels say so and still show the last saved
+### A backup for when the PC is off
+
+A desktop with a GPU (the app calls it "your PC") is the best place for the
+model, but it isn't always on. The app can fall back to a second Ollama, such
+as a smaller model on the laptop that runs the app.
+
+The backup is already pointed at Ollama on the computer running the app
+(`http://localhost:11434`), so all it takes is installing
+[Ollama](https://ollama.com) there and pulling a small model:
+
+```bash
+ollama pull qwen3:4b
+```
+
+- A 3–4B model runs on most laptops with 8 GB of memory or more; an 8B one
+  (`qwen3:8b`) needs about 16 GB.
+- To answer questions, the model needs tool support, since questions are
+  answered with lookup tools. qwen3 and llama3.1 have it; llama3 doesn't, so
+  it can write reviews but not answer questions.
+- **Settings → AI analyst → Backup for when the PC is off** lets you pick the
+  backup's model, point it at a different computer, or clear it to have no
+  backup.
+
+Before each AI request, the app asks the PC first and waits at most 3 seconds.
+If the PC doesn't answer, or has no models installed, the request goes to the
+backup instead (`ai_connect` in `api.py`).
+- The panels say which one is answering, e.g. "● PC offline · using the
+  backup, qwen3:4b".
+- Each review says which model wrote it.
+- When the PC is back on, it's used again on the next request. There's nothing
+  to switch back.
+
+`localhost` needs no extra setup. Ollama listens only on its own computer by
+default, and here that's the computer running the app. If the app runs
+somewhere else, such as a Raspberry Pi, enter the laptop's Tailscale address
+as the backup instead, and set `OLLAMA_HOST` on the laptop as in step 2 above.
+
+A smaller model writes simpler answers and may be slower on a laptop. The
+numbers it's given still come from the app's own math, and the checks in
+[Keeping the AI honest](#keeping-the-ai-honest) still apply.
+
+If neither computer answers, the panels say so and still show the last saved
 review.
 
 ---
@@ -265,7 +307,8 @@ flowchart LR
   end
   store --> db[("finance.db<br/>SQLite")]
   prices --> yahoo["Yahoo Finance"]
-  ai --> ollama["Ollama<br/>on your own computer"]
+  ai --> ollama["Ollama on your PC"]
+  ai -. "when the PC is off" .-> spare["Backup Ollama<br/>e.g. on your laptop"]
 ```
 
 `api.py` and `cli.py` are two front doors to the same logic, and neither does
@@ -525,7 +568,7 @@ also serves interactive docs at **http://127.0.0.1:8000/docs**.
 | GET / PUT | `/api/settings` | theme, AI, covered categories, pay, currency, travel mode |
 | GET / POST | `/api/backups` | list / back up now |
 | GET | `/api/backups/download` | a full copy of the database |
-| GET | `/api/ai/status` | is the AI computer reachable, which models |
+| GET | `/api/ai/status` | which Ollama the AI will use (the PC, or the backup), and its models |
 | GET / POST | `/api/ai/reviews/{month}` | last saved review / write a new one |
 | POST | `/api/ai/ask` | answer a question with lookup tools |
 | POST | `/api/ai/focus` | review only the chosen categories |

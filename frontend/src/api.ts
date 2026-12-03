@@ -38,6 +38,8 @@ export interface Settings {
   database: string;
   ai_url: string; // "" = AI analyst not set up
   ai_model: string;
+  ai_backup_url: string; // "" = no backup: Ollama to use when the PC doesn't answer
+  ai_backup_model: string;
   covered_categories: string[]; // expenses someone else pays for (e.g. a family member pays rent)
   covered_note: string;
   covered_income_categories: string[]; // income that pays for the covered costs (e.g. money from parents)
@@ -114,13 +116,21 @@ export interface SavingsCheck {
   facts: string;
 }
 
-export interface AiStatus {
-  configured: boolean;
-  reachable: boolean;
+/** One Ollama: does it answer, and which model would it use? */
+export interface OllamaCheck {
   url: string;
+  reachable: boolean;
   models: string[];
-  model: string | null; // the model reviews will use
+  model: string | null;
   error?: string;
+}
+
+/** The top-level fields describe the Ollama in use: the PC, or the backup when the PC can't run a model. */
+export interface AiStatus extends OllamaCheck {
+  configured: boolean;
+  on_backup: boolean;
+  main: OllamaCheck | null; // the PC (null = not set up)
+  backup: OllamaCheck | null;
 }
 
 export interface ChatTurn {
@@ -515,7 +525,8 @@ export const api = {
   settings: () => request<Settings>("/api/settings"),
   saveSettings: (
     body: Partial<Pick<Settings,
-      "theme" | "ai_url" | "ai_model" | "covered_categories" | "covered_note" | "covered_income_categories" |
+      "theme" | "ai_url" | "ai_model" | "ai_backup_url" | "ai_backup_model" |
+      "covered_categories" | "covered_note" | "covered_income_categories" |
       "display_currency" | "travel_account_id">> & {
       income_hourly?: string; income_currency?: string; income_hours_per_week?: number; income_tax_pct?: number;
       income_fica_exempt?: boolean; income_pay_schedule?: PaySchedule | "";

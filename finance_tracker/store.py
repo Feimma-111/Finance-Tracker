@@ -316,6 +316,10 @@ class Store:
     def get_setting(self, name: str, default: str) -> str:
         return self.get_meta(f"setting:{name}") or default
 
+    def saved_setting(self, name: str) -> Optional[str]:
+        """A setting as saved: None if it never was, '' if it was cleared."""
+        return self.get_meta(f"setting:{name}")
+
     def set_setting(self, name: str, value: str) -> None:
         self.set_meta(f"setting:{name}", value)
 

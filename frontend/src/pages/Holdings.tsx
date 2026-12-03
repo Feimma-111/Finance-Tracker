@@ -359,7 +359,7 @@ function HoldingsAi() {
     <div className="card ai-card">
       <div className="card-head">
         <h2 className="card-title">AI on your investments</h2>
-        <span className="card-subtitle">Your holdings and the market, from your PC</span>
+        <span className="card-subtitle">Your holdings and the market, from your own computer</span>
         <div className="card-action">
           {online && (
             <button className="btn btn-small btn-primary" onClick={analyze} disabled={busy}>
@@ -369,7 +369,7 @@ function HoldingsAi() {
         </div>
       </div>
       <AiStatusLine status={status} />
-      {busy && <p className="hint">Checking prices and news, then asking the model on your PC. This takes 10–40 seconds.</p>}
+      {busy && <p className="hint">Checking prices and news, then asking the model. This takes 10–40 seconds.</p>}
       {error && <p className="message error">{error}</p>}
       {result ? (
         <div className={`ai-review ${busy ? "refreshing" : ""}`} style={{ marginTop: 10 }}>

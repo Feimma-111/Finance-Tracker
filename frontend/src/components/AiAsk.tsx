@@ -80,7 +80,7 @@ export function AiAsk({ online }: { online: boolean }) {
           type="text"
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
-          placeholder={online ? "Ask about your money…" : "Your PC needs to be on to answer questions"}
+          placeholder={online ? "Ask about your money…" : "The AI is offline right now"}
           disabled={!online}
           maxLength={500}
           aria-label="Question"
@@ -150,7 +150,7 @@ export function ChatThread({ messages, busy }: { messages: ChatMessage[]; busy: 
           </div>
         ),
       )}
-      {busy && <div className="ask-a subtle">Looking that up on your PC…</div>}
+      {busy && <div className="ask-a subtle">Looking that up…</div>}
     </div>
   );
 }

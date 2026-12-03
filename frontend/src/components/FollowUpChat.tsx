@@ -127,7 +127,7 @@ export function FollowUpChat({
           type="text"
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
-          placeholder={online ? "Ask a follow-up…" : "Your PC needs to be on to answer"}
+          placeholder={online ? "Ask a follow-up…" : "The AI is offline right now"}
           disabled={!online}
           maxLength={500}
           aria-label="Follow-up question about this analysis"

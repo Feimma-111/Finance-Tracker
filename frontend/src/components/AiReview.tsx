@@ -63,7 +63,7 @@ export function AiReview({ month, version, status }: { month: string; version: n
     <div className="card ai-card">
       <div className="card-head">
         <h2 className="card-title">AI analyst</h2>
-        <span className="card-subtitle">Runs on your PC; your data stays private</span>
+        <span className="card-subtitle">Runs on your own computer; your data stays private</span>
         <div className="card-action">
           {tab === "review" && online && (
             <button className="btn btn-small btn-primary" onClick={generate} disabled={busy}>
@@ -89,7 +89,7 @@ export function AiReview({ month, version, status }: { month: string; version: n
         <AiAsk online={online} />
       ) : (
         <>
-      {busy && <p className="hint">Asking the model on your PC. This usually takes 5–30 seconds.</p>}
+      {busy && <p className="hint">Asking the model. This usually takes 5–30 seconds.</p>}
       {error && <p className="message error">{error}</p>}
 
       {review ? (

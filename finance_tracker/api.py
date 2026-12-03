@@ -71,12 +71,12 @@ GET    /api/recurring                recurring rules (rent, subscriptions...)
 POST   /api/recurring                create one (past occurrences are filled in)
 PATCH  /api/recurring/{id}           pause/resume or change the amount
 DELETE /api/recurring/{id}           stop it (past transactions are kept)
-GET    /api/settings                 app settings (theme, AI address and model)
+GET    /api/settings                 app settings (theme, AI addresses and models)
 PUT    /api/settings                 change settings
 PUT    /api/profile                  rename
-GET    /api/ai/status                is the PC with Ollama reachable? which models?
+GET    /api/ai/status                which Ollama the AI will use (the PC, or the backup) + models
 GET    /api/ai/reviews/{month}       the last saved AI review for a month
-POST   /api/ai/reviews/{month}       generate a new review on the PC
+POST   /api/ai/reviews/{month}       generate a new review (on the PC, or the backup)
 POST   /api/ai/focus                 review only the chosen categories (not saved)
 GET    /api/ai/changed               when the data reviews are based on last changed
 POST   /api/ai/ask                   answer a question (the model uses lookup tools); optionally a
@@ -95,6 +95,7 @@ import math
 import mimetypes
 import sqlite3
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
@@ -244,6 +245,13 @@ class RecurringUpdate(BaseModel):
 
 THEMES = ("system", "light", "dark")
 
+# Where the AI runs, in the order it's tried: Ollama on your PC, then the
+# backup (say, a smaller model on the laptop running this app) for when the PC
+# is off. Each is (address setting, model setting, is it the backup).
+AI_SERVERS = (("ai_url", "ai_model", False), ("ai_backup_url", "ai_backup_model", True))
+# The backup until you change it: Ollama on the computer running this app.
+DEFAULT_BACKUP_URL = "http://localhost:11434"
+
 
 class PasscodeIn(BaseModel):
     passcode: str = Field(max_length=20)
@@ -300,6 +308,9 @@ class SettingsIn(BaseModel):
     theme: Optional[Literal["system", "light", "dark"]] = None
     ai_url: Optional[str] = Field(None, description="Ollama address, e.g. http://100.101.102.103:11434; '' turns AI off")
     ai_model: Optional[str] = Field(None, max_length=100)
+    ai_backup_url: Optional[str] = Field(
+        None, description="a second Ollama for when the first doesn't answer, e.g. http://localhost:11434; '' turns it off")
+    ai_backup_model: Optional[str] = Field(None, max_length=100)
     covered_categories: Optional[List[str]] = Field(None, max_length=50)
     covered_note: Optional[str] = Field(None, max_length=120)
     # Income categories that pay for the covered costs (e.g. money from parents).
@@ -570,6 +581,8 @@ def create_app(
             "database": db_path,
             "ai_url": store.get_setting("ai_url", ""),
             "ai_model": store.get_setting("ai_model", ""),
+            "ai_backup_url": _backup_url(store),
+            "ai_backup_model": store.get_setting("ai_backup_model", ""),
             "covered_categories": store.covered_categories()[0],
             "covered_note": store.get_setting("covered_note", ""),
             "covered_income_categories": store.covered_income(),
@@ -588,14 +601,15 @@ def create_app(
     def put_settings(body: SettingsIn, store: Store = Depends(get_store)) -> Dict[str, Any]:
         if body.theme is not None:
             store.set_setting("theme", body.theme)
-        if body.ai_url is not None:
-            try:
-                url = normalize_url(body.ai_url) if body.ai_url.strip() else ""
-            except ValueError as exc:
-                raise HTTPException(400, str(exc)) from None
-            store.set_setting("ai_url", url)
-        if body.ai_model is not None:
-            store.set_setting("ai_model", body.ai_model.strip())
+        for url_key, model_key, _ in AI_SERVERS:
+            url, model = getattr(body, url_key), getattr(body, model_key)
+            if url is not None:
+                try:
+                    store.set_setting(url_key, normalize_url(url) if url.strip() else "")
+                except ValueError as exc:
+                    raise HTTPException(400, str(exc)) from None
+            if model is not None:
+                store.set_setting(model_key, model.strip())
         if body.covered_categories is not None:
             unknown = [c for c in body.covered_categories if not store.find_category(c)]
             if unknown:
@@ -658,30 +672,74 @@ def create_app(
 
     # --------------------------------------------------------- AI analyst
 
-    def ai_client(store: Store):
-        url = store.get_setting("ai_url", "")
-        if not url:
-            raise HTTPException(400, "The AI analyst isn't set up yet. Add your PC's address in Settings.")
-        return ai_client_factory(url)
+    def ai_servers(store: Store) -> List[Tuple[str, str, bool]]:
+        """(address, preferred model, is it the backup) for each Ollama to try, PC first.
+        Nothing until the PC is set up; then the backup too, unless it's been cleared."""
+        pc = store.get_setting("ai_url", "")
+        if not pc:
+            return []
+        servers = [(pc, store.get_setting("ai_model", ""), False)]
+        backup = _backup_url(store)
+        if backup and backup != pc:
+            servers.append((backup, store.get_setting("ai_backup_model", ""), True))
+        return servers
 
-    @app.get("/api/ai/status")
-    def ai_status(store: Store = Depends(get_store)) -> Dict[str, Any]:
-        """Is the PC on, and which models does it have? Answers within ~3 seconds."""
-        url = store.get_setting("ai_url", "")
-        if not url:
-            return {"configured": False, "reachable": False, "url": "", "models": [], "model": None}
+    def ai_check(url: str, preferred: str) -> Dict[str, Any]:
+        """Does this Ollama answer, and which model would it use? (~3 seconds at most)"""
         try:
             installed = ai_client_factory(url).models()
         except (AIUnavailable, AIError) as exc:
-            return {"configured": True, "reachable": False, "url": url, "models": [], "model": None,
-                    "error": str(exc)}
-        return {
-            "configured": True,
-            "reachable": True,
-            "url": url,
-            "models": installed,
-            "model": pick_model(installed, store.get_setting("ai_model", "")),
-        }
+            return {"url": url, "reachable": False, "models": [], "model": None, "error": str(exc)}
+        return {"url": url, "reachable": True, "models": installed, "model": pick_model(installed, preferred)}
+
+    def ai_connect(store: Store) -> Tuple[Any, str, bool]:
+        """The Ollama to ask and its model: your PC, or the backup when the PC is
+        off or has no models. Returns (client, model, is it the backup)."""
+        servers = ai_servers(store)
+        if not servers:
+            raise HTTPException(400, "The AI analyst isn't set up yet. Add your PC's address in Settings.")
+        problems, answered = [], False
+        for url, preferred, backup in servers:
+            check = ai_check(url, preferred)
+            if check["model"]:
+                return ai_client_factory(url), check["model"], backup
+            problems.append(_ai_problem(backup, check["reachable"]))
+            answered = answered or check["reachable"]
+        # 409: an Ollama answered but has no models to run; 503: none answered.
+        raise HTTPException(409 if answered else 503, " ".join(problems))
+
+    def ai_failed(exc: Exception, backup: bool, model: str) -> HTTPException:
+        """The error to show when Ollama stops answering, or answers badly, mid-request."""
+        if isinstance(exc, AIUnavailable):
+            return HTTPException(503, "The backup Ollama stopped answering." if backup
+                                 else "Your PC is offline, or Ollama isn't running on it.")
+        if "does not support tools" in str(exc):  # e.g. llama3: questions need lookup tools
+            where = "the backup computer" if backup else "the PC"
+            return HTTPException(409, f"{model} can't use the lookup tools that questions need. On {where}, run: "
+                                      f"ollama pull qwen3:8b, then pick it in Settings → AI analyst.")
+        return HTTPException(502, f"The model had a problem: {exc}")
+
+    @app.get("/api/ai/status")
+    def ai_status(store: Store = Depends(get_store)) -> Dict[str, Any]:
+        """Which Ollama the AI will use right now, and its model.
+
+        The top-level fields describe the one in use: your PC, or the backup
+        when the PC can't run a model (``on_backup``). ``main`` and ``backup``
+        describe each one, for Settings. Both are checked at once, so this
+        answers within ~3 seconds.
+        """
+        servers = {backup: (url, preferred) for url, preferred, backup in ai_servers(store)}
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            futures = {backup: pool.submit(ai_check, *server) for backup, server in servers.items()}
+            main, spare = (futures[b].result() if b in futures else None for b in (False, True))
+        ready = [c for c in (main, spare) if c]
+        in_use = (next((c for c in ready if c["model"]), None)
+                  or next((c for c in ready if c["reachable"]), None)
+                  or (ready[0] if ready else None))
+        if in_use is None:
+            return {"configured": False, "reachable": False, "url": "", "models": [], "model": None,
+                    "on_backup": False, "main": None, "backup": None}
+        return {"configured": True, **in_use, "on_backup": in_use is spare, "main": main, "backup": spare}
 
     @app.get("/api/ai/reviews/{month}")
     def saved_review(month: str, store: Store = Depends(get_store)) -> Dict[str, Any]:
@@ -700,17 +758,12 @@ def create_app(
     def create_review(month: str, store: Store = Depends(get_store)) -> Dict[str, Any]:
         """Ask the model on your PC to review a month. Takes ~5-30 seconds."""
         month = _month_or_400(month)
-        client = ai_client(store)
+        client, model, backup = ai_connect(store)
+        facts = month_facts(store, month, today())
         try:
-            model = pick_model(client.models(), store.get_setting("ai_model", ""))
-            if model is None:
-                raise HTTPException(409, "Ollama has no models installed. On the PC, run: ollama pull qwen3:14b")
-            facts = month_facts(store, month, today())
             review = client.review(model, facts)
-        except AIUnavailable:
-            raise HTTPException(503, "Your PC is offline, or Ollama isn't running on it.") from None
-        except AIError as exc:
-            raise HTTPException(502, f"The model had a problem: {exc}") from None
+        except (AIUnavailable, AIError) as exc:
+            raise ai_failed(exc, backup, model) from None
         return store.save_review(month, model, review.to_dict(), facts)
 
     @app.post("/api/ai/focus")
@@ -722,17 +775,12 @@ def create_app(
         """
         month = _month_or_400(body.month) or month_of(today())
         names = _categories_or_400(store, body.categories)
-        client = ai_client(store)
+        client, model, backup = ai_connect(store)
+        facts = focus_facts(store, month, names, today())
         try:
-            model = pick_model(client.models(), store.get_setting("ai_model", ""))
-            if model is None:
-                raise HTTPException(409, "Ollama has no models installed. On the PC, run: ollama pull qwen3:14b")
-            facts = focus_facts(store, month, names, today())
             review = client.review(model, facts, focus=True)
-        except AIUnavailable:
-            raise HTTPException(503, "Your PC is offline, or Ollama isn't running on it.") from None
-        except AIError as exc:
-            raise HTTPException(502, f"The model had a problem: {exc}") from None
+        except (AIUnavailable, AIError) as exc:
+            raise ai_failed(exc, backup, model) from None
         return {
             "month": month,
             "categories": names,
@@ -769,21 +817,16 @@ def create_app(
             context = saved["facts"]
         elif body.savings:
             context = savings_facts(store, price_service(store), today())
-        client = ai_client(store)
+        client, model, backup = ai_connect(store)
         try:
-            model = pick_model(client.models(), store.get_setting("ai_model", ""))
-            if model is None:
-                raise HTTPException(409, "Ollama has no models installed. On the PC, run: ollama pull qwen3:14b")
             result = ask(
                 store, today(), body.question.strip(),
                 chat=lambda messages, tools: client.chat(model, messages, tools),
                 history=[turn.model_dump() for turn in body.history],
                 context=context,
             )
-        except AIUnavailable:
-            raise HTTPException(503, "Your PC is offline, or Ollama isn't running on it.") from None
-        except AIError as exc:
-            raise HTTPException(502, f"The model had a problem: {exc}") from None
+        except (AIUnavailable, AIError) as exc:
+            raise ai_failed(exc, backup, model) from None
         return {**result, "model": model}
 
     # -------------------------------------------------------- recurring
@@ -1502,17 +1545,12 @@ def create_app(
     def savings_check(store: Store = Depends(get_store)) -> Dict[str, Any]:
         """How much you can save and whether your goals are on track, from your
         pay, income, spending you control, and goals. Not saved."""
-        client = ai_client(store)
+        client, model, backup = ai_connect(store)
+        facts = savings_facts(store, price_service(store), today())
         try:
-            model = pick_model(client.models(), store.get_setting("ai_model", ""))
-            if model is None:
-                raise HTTPException(409, "Ollama has no models installed. On the PC, run: ollama pull qwen3:14b")
-            facts = savings_facts(store, price_service(store), today())
             review = client.savings_review(model, facts)
-        except AIUnavailable:
-            raise HTTPException(503, "Your PC is offline, or Ollama isn't running on it.") from None
-        except AIError as exc:
-            raise HTTPException(502, f"The model had a problem: {exc}") from None
+        except (AIUnavailable, AIError) as exc:
+            raise ai_failed(exc, backup, model) from None
         return {
             "created_at": datetime.now(timezone.utc).isoformat(timespec="microseconds"),
             "model": model,
@@ -1690,17 +1728,12 @@ def create_app(
     def holdings_review(store: Store = Depends(get_store)) -> Dict[str, Any]:
         """The model on your PC describes your investments and the market.
         Not saved: the Holdings page keeps it for the browser session."""
-        client = ai_client(store)
+        client, model, backup = ai_connect(store)
+        facts = holdings_facts(store, price_service(store), today())
         try:
-            model = pick_model(client.models(), store.get_setting("ai_model", ""))
-            if model is None:
-                raise HTTPException(409, "Ollama has no models installed. On the PC, run: ollama pull qwen3:14b")
-            facts = holdings_facts(store, price_service(store), today())
             review = client.holdings_review(model, facts)
-        except AIUnavailable:
-            raise HTTPException(503, "Your PC is offline, or Ollama isn't running on it.") from None
-        except AIError as exc:
-            raise HTTPException(502, f"The model had a problem: {exc}") from None
+        except (AIUnavailable, AIError) as exc:
+            raise ai_failed(exc, backup, model) from None
         return {
             "created_at": datetime.now(timezone.utc).isoformat(timespec="microseconds"),
             "model": model,
@@ -1766,6 +1799,21 @@ def serve(db_path: Union[str, Path], *, port: int = 8000, open_browser: bool = F
 
 
 # ------------------------------------------------------------------ helpers
+
+
+def _backup_url(store: Store) -> str:
+    """The backup Ollama's address: this computer's until you change it ('' = no backup)."""
+    saved = store.saved_setting("ai_backup_url")
+    return DEFAULT_BACKUP_URL if saved is None else saved
+
+
+def _ai_problem(backup: bool, reachable: bool) -> str:
+    """Why one Ollama can't run the AI right now, and what to do about it."""
+    if not backup:
+        return ("Ollama has no models installed. On the PC, run: ollama pull qwen3:14b" if reachable
+                else "Your PC is offline, or Ollama isn't running on it.")
+    return ("The backup Ollama has no models installed. On that computer, run: ollama pull qwen3:4b" if reachable
+            else "The backup Ollama isn't answering. Is Ollama running on it?")
 
 
 def _categories_or_400(store: Store, raw: List[str]) -> List[str]:

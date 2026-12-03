@@ -487,7 +487,7 @@ function SavingsCheckPanel({ status, hasGoals, version }: { status: AsyncState<A
           <a href="#/settings">Settings → Covered by someone else</a>, or it gets counted as money you can save.
         </p>
       )}
-      {busy && <p className="hint" style={{ margin: 0 }}>Asking the model on your PC. This usually takes 5–30 seconds.</p>}
+      {busy && <p className="hint" style={{ margin: 0 }}>Asking the model. This usually takes 5–30 seconds.</p>}
       {error && <p className="message error" style={{ margin: 0 }}>{error}</p>}
       {result ? (
         <div className={`ai-review ${busy ? "refreshing" : ""}`}>

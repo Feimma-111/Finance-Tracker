@@ -9,19 +9,34 @@ export function isOnline(status?: AiStatus): boolean {
   return !!status?.reachable && !!status.model;
 }
 
-/** "● PC online · qwen3.5" or what to do about it. */
+/** Why the PC isn't the one answering, when the backup is. */
+function pcNote(s: AiStatus): string {
+  if (!s.main) return "No PC set up";
+  return s.main.reachable ? "PC has no models" : "PC offline";
+}
+
+/** "● PC online · qwen3.5", "● PC offline · using the backup, qwen3:4b", or what to do about it. */
 export function AiStatusLine({ status, offlineNote }: { status: AsyncState<AiStatus>; offlineNote?: string }) {
   const s = status.data;
+  const note = offlineNote ? ` ${offlineNote}` : "";
   let line: ReactNode = null;
   if (status.loading && !s) line = <span className="subtle">Checking your PC…</span>;
   else if (s && !s.configured) {
     line = <span className="subtle">Not set up yet. Add your PC's address in <a href="#/settings">Settings</a>.</span>;
   } else if (s && !s.reachable) {
-    line = <span className="ai-status offline">● PC offline. Turn it on (with Ollama running) to use the AI.{offlineNote ? ` ${offlineNote}` : ""}</span>;
+    line = s.backup
+      ? <span className="ai-status offline">● PC and backup both offline. Start Ollama on either to use the AI.{note}</span>
+      : <span className="ai-status offline">● PC offline. Turn it on (with Ollama running) to use the AI.{note}</span>;
   } else if (s && !s.model) {
-    line = <span className="ai-status offline">● Ollama has no models. On the PC run: ollama pull qwen3:14b</span>;
+    line = s.on_backup
+      ? <span className="ai-status offline">● {pcNote(s)}, and the backup has no models. On it run: ollama pull qwen3:4b</span>
+      : <span className="ai-status offline">● Ollama has no models. On the PC run: ollama pull qwen3:14b</span>;
   } else if (s) {
-    line = <span className="ai-status online">● PC online · {s.model}</span>;
+    line = s.on_backup
+      ? <span className="ai-status online" title={`Answers come from the backup at ${s.url} until your PC is back`}>
+          ● {pcNote(s)} · using the backup, {s.model}
+        </span>
+      : <span className="ai-status online">● PC online · {s.model}</span>;
   }
   return <div className="ai-statusline">{line}</div>;
 }

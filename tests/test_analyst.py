@@ -337,6 +337,9 @@ class FakeAI:
     """Stands in for OllamaClient so API tests never need the real PC."""
 
     online = True
+    no_tools = False
+    down = set()  # addresses that don't answer
+    installed = {}  # address -> its models, when not the usual two
     seen = []
     focus = []
 
@@ -344,9 +347,9 @@ class FakeAI:
         self.url = url
 
     def models(self):
-        if not FakeAI.online:
+        if not FakeAI.online or self.url in FakeAI.down:
             raise AIUnavailable("can't reach")
-        return ["qwen3.5:latest", "llama3:latest"]
+        return FakeAI.installed.get(self.url, ["qwen3.5:latest", "llama3:latest"])
 
     def review(self, model, facts, focus=False):
         FakeAI.seen.append((model, facts))
@@ -357,11 +360,19 @@ class FakeAI:
         FakeAI.seen.append((model, facts))
         return {"headline": "Steady.", "holdings": ["a"], "market": ["b"], "keep_in_mind": ["c"]}
 
+    def chat(self, model, messages, tools):
+        if FakeAI.no_tools:  # what Ollama says for a model like llama3
+            raise AIError(f"registry.ollama.ai/library/{model} does not support tools")
+        return {"content": "About $50."}
+
 
 @unittest.skipIf(TestClient is None, "install requirements.txt to test the web API")
 class AnalystApiTests(unittest.TestCase):
     def setUp(self):
         FakeAI.online = True
+        FakeAI.no_tools = False
+        FakeAI.down = set()
+        FakeAI.installed = {}
         FakeAI.seen = []
         FakeAI.focus = []
         self.folder = tempfile.TemporaryDirectory()
@@ -464,6 +475,81 @@ class AnalystApiTests(unittest.TestCase):
         self.assertIn("You have no investments with live prices yet.", result.json()["facts"])
         FakeAI.online = False
         self.assertEqual(self.client.post("/api/ai/holdings").status_code, 503)
+
+    def test_backup_takes_over_when_the_pc_is_off(self):
+        pc, laptop = "http://pc:11434", "http://localhost:11434"
+        FakeAI.installed[laptop] = ["qwen3:4b", "llama3.2:3b"]
+        status = lambda: self.client.get("/api/ai/status").json()  # noqa: E731
+        using = lambda: (lambda s: (s["reachable"], s["model"], s["on_backup"]))(status())  # noqa: E731
+
+        # Out of the box, the backup is Ollama on the computer running the app,
+        # but only once the PC is set up.
+        self.assertFalse(status()["configured"])
+        saved = self.client.put("/api/settings", json={"ai_url": pc}).json()
+        self.assertEqual(saved["ai_backup_url"], laptop)
+        FakeAI.down.add(pc)
+        self.assertEqual(using(), (True, "qwen3:4b", True))
+        FakeAI.down.clear()
+
+        saved = self.client.put("/api/settings", json={"ai_backup_url": "localhost"}).json()
+        self.assertEqual(saved["ai_backup_url"], laptop)  # same address rules as the PC's
+        self.assertEqual(self.client.put("/api/settings", json={"ai_backup_url": "ftp://nope"}).status_code, 400)
+
+        # PC on: it's used, and the backup is checked too (Settings shows both).
+        self.assertEqual(using(), (True, "qwen3.5:latest", False))
+        self.assertEqual(status()["backup"]["models"], ["qwen3:4b", "llama3.2:3b"])
+
+        # PC off: everything runs on the backup, with its own model choice.
+        FakeAI.down.add(pc)
+        self.assertEqual(using(), (True, "qwen3:4b", True))
+        self.assertFalse(status()["main"]["reachable"])
+        self.client.put("/api/settings", json={"ai_backup_model": "llama3.2:3b"})
+        self.assertEqual(using(), (True, "llama3.2:3b", True))
+        created = self.client.post("/api/ai/reviews/2026-11")
+        self.assertEqual((created.status_code, created.json()["model"]), (201, "llama3.2:3b"))
+        self.assertEqual(self.client.post("/api/ai/holdings").json()["model"], "llama3.2:3b")
+        focus = self.client.post("/api/ai/focus", json={"categories": ["Groceries"]})
+        self.assertEqual(focus.json()["model"], "llama3.2:3b")
+
+        # PC on but with no models: the backup still steps in.
+        FakeAI.down.clear()
+        FakeAI.installed[pc] = []
+        self.assertEqual(using(), (True, "llama3.2:3b", True))
+
+        # Both off: say so about each.
+        FakeAI.down.update({pc, laptop})
+        self.assertEqual(using(), (False, None, False))
+        failed = self.client.post("/api/ai/reviews/2026-11")
+        self.assertEqual(failed.status_code, 503)
+        self.assertIn("PC is offline", failed.json()["detail"])
+        self.assertIn("backup Ollama isn't answering", failed.json()["detail"])
+
+        # Backup on but empty, PC off: 409, with what to install.
+        FakeAI.down = {pc}
+        FakeAI.installed[laptop] = []
+        failed = self.client.post("/api/ai/reviews/2026-11")
+        self.assertEqual(failed.status_code, 409)
+        self.assertIn("ollama pull", failed.json()["detail"])
+
+        # PC back with its models: it's used again; clearing the backup turns it off.
+        FakeAI.down.clear()
+        del FakeAI.installed[pc]
+        self.assertEqual(using(), (True, "qwen3.5:latest", False))
+        cleared = self.client.put("/api/settings", json={"ai_backup_url": ""}).json()
+        self.assertEqual(cleared["ai_backup_url"], "")  # stays off; the default doesn't come back
+        self.assertIsNone(status()["backup"])
+        FakeAI.down.add(pc)
+        self.assertEqual(self.client.post("/api/ai/reviews/2026-11").status_code, 503)
+
+    def test_model_without_tools_says_what_to_install(self):
+        # llama3, say: it can write reviews, but questions need lookup tools.
+        FakeAI.no_tools = True
+        self.client.put("/api/settings", json={"ai_url": "http://pc:11434"})
+        FakeAI.down.add("http://pc:11434")
+        answer = self.client.post("/api/ai/ask", json={"question": "How much on groceries?"})
+        self.assertEqual(answer.status_code, 409)
+        self.assertIn("qwen3.5:latest can't use the lookup tools", answer.json()["detail"])
+        self.assertIn("On the backup computer, run: ollama pull", answer.json()["detail"])
 
     def test_changed_at_moves_when_data_changes(self):
         changed = lambda: self.client.get("/api/ai/changed").json()["changed_at"]  # noqa: E731

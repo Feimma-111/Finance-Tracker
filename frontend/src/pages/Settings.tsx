@@ -1,15 +1,89 @@
 import { useEffect, useState, type FormEvent } from "react";
 import {
-  api, BACKUP_DOWNLOAD_URL, CSV_EXPORT_URL, LOCKED_EVENT, type AiStatus, type PaySchedule, type Settings as SettingsData,
+  api, BACKUP_DOWNLOAD_URL, CSV_EXPORT_URL, LOCKED_EVENT, type AiStatus, type OllamaCheck, type PaySchedule,
+  type Settings as SettingsData,
 } from "../api";
 import { useCashAccounts } from "../components/AccountField";
 import { currencySymbol, moneyIn } from "../format";
 import { CsvImport } from "../components/CsvImport";
 import { useAsync, type ThemeChoice } from "../hooks";
 
-/** Where the AI analyst lives: Ollama's address on your PC, and which model to use. */
+/** The settings behind each Ollama: your PC's, and the backup's. */
+const OLLAMA_KEYS = {
+  main: { url: "ai_url", model: "ai_model" },
+  backup: { url: "ai_backup_url", model: "ai_backup_model" },
+} as const;
+
+/** One Ollama's address, whether it answers, and which of its models to use. */
+function OllamaField({
+  which, settings, check, checking, placeholder, offlineHint, onSaved, onCheck,
+}: {
+  which: keyof typeof OLLAMA_KEYS;
+  settings: SettingsData;
+  check: OllamaCheck | null | undefined; // undefined = not checked yet
+  checking: boolean;
+  placeholder: string;
+  offlineHint: string;
+  onSaved: (s: SettingsData) => void;
+  onCheck: () => Promise<void>;
+}) {
+  const keys = OLLAMA_KEYS[which];
+  const [url, setUrl] = useState(settings[keys.url]);
+  const [error, setError] = useState<string | null>(null);
+
+  async function save(body: Parameters<typeof api.saveSettings>[0]) {
+    setError(null);
+    try {
+      const saved = await api.saveSettings(body);
+      setUrl(saved[keys.url]);
+      onSaved(saved);
+      await onCheck();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+
+  function saveUrl(event: FormEvent) {
+    event.preventDefault();
+    save(which === "main" ? { ai_url: url } : { ai_backup_url: url });
+  }
+
+  return (
+    <>
+      <form className="inline-form" onSubmit={saveUrl}>
+        <input type="text" value={url} onChange={(e) => setUrl(e.target.value)} placeholder={placeholder}
+          aria-label={which === "main" ? "Ollama address" : "Backup Ollama address"} />
+        <button className="btn" type="submit">Save &amp; test</button>
+      </form>
+      {error && <span className="message error">{error}</span>}
+      {checking && settings[keys.url] && <span className="subtle">Checking…</span>}
+      {!checking && check && (
+        check.reachable ? (
+          <>
+            <span className="ai-status online">● Connected to {check.url}</span>
+            {check.models.length > 0 && (
+              <label className="field" style={{ maxWidth: 320 }}>
+                <span>Model</span>
+                <select value={check.model ?? ""}
+                  onChange={(e) => save(which === "main" ? { ai_model: e.target.value } : { ai_backup_model: e.target.value })}>
+                  {check.models.map((m) => <option key={m} value={m}>{m}</option>)}
+                </select>
+              </label>
+            )}
+          </>
+        ) : (
+          <span className="ai-status offline">
+            ● Can't reach {check.url}. {offlineHint}{" "}
+            <button className="btn-link" type="button" onClick={onCheck}>Try again</button>
+          </span>
+        )
+      )}
+    </>
+  );
+}
+
+/** Where the AI analyst lives: Ollama on your PC, and optionally a backup for when the PC is off. */
 function AiSettings({ settings, onSaved }: { settings: SettingsData; onSaved: (s: SettingsData) => void }) {
-  const [url, setUrl] = useState(settings.ai_url);
   const [status, setStatus] = useState<AiStatus | null>(null);
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -26,32 +100,11 @@ function AiSettings({ settings, onSaved }: { settings: SettingsData; onSaved: (s
   }
 
   useEffect(() => {
-    if (settings.ai_url) check();
+    if (settings.ai_url || settings.ai_backup_url) check();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  async function save(event: FormEvent) {
-    event.preventDefault();
-    setError(null);
-    try {
-      const saved = await api.saveSettings({ ai_url: url });
-      setUrl(saved.ai_url);
-      onSaved(saved);
-      await check();
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  }
-
-  async function chooseModel(model: string) {
-    try {
-      onSaved(await api.saveSettings({ ai_model: model }));
-      await check();
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  }
-
+  const shared = { settings, checking, onSaved, onCheck: check };
   return (
     <section className="setting-row">
       <h3>AI analyst</h3>
@@ -59,32 +112,18 @@ function AiSettings({ settings, onSaved }: { settings: SettingsData; onSaved: (s
         Reviews are written by Ollama on your own PC, reached over Tailscale. Enter the PC's Tailscale address,
         e.g. <code>http://100.101.102.103:11434</code>. Leave it blank to turn the AI off.
       </span>
-      <form className="inline-form" onSubmit={save}>
-        <input type="text" value={url} onChange={(e) => setUrl(e.target.value)} placeholder="http://100.x.y.z:11434" aria-label="Ollama address" />
-        <button className="btn" type="submit">Save &amp; test</button>
-      </form>
+      <OllamaField which="main" check={status?.main} placeholder="http://100.x.y.z:11434"
+        offlineHint="Is the PC on, with Ollama and Tailscale running?" {...shared} />
       {error && <span className="message error">{error}</span>}
-      {checking && <span className="subtle">Checking…</span>}
-      {!checking && status?.configured && (
-        status.reachable ? (
-          <>
-            <span className="ai-status online">● Connected to {status.url}</span>
-            {status.models.length > 0 && (
-              <label className="field" style={{ maxWidth: 320 }}>
-                <span>Model</span>
-                <select value={status.model ?? ""} onChange={(e) => chooseModel(e.target.value)}>
-                  {status.models.map((m) => <option key={m} value={m}>{m}</option>)}
-                </select>
-              </label>
-            )}
-          </>
-        ) : (
-          <span className="ai-status offline">
-            ● Can't reach {status.url}. Is the PC on, with Ollama and Tailscale running?{" "}
-            <button className="btn-link" type="button" onClick={check}>Try again</button>
-          </span>
-        )
-      )}
+      <h4 className="setting-subhead">Backup for when the PC is off</h4>
+      <span className="hint">
+        When your PC doesn't answer, the AI uses this Ollama instead. It starts as Ollama on the computer running
+        this app (<code>http://localhost:11434</code>); clear it to have no backup. A smaller model writes simpler
+        answers, but the numbers still come from the app's own math. To answer questions, the model needs
+        tool support (qwen3 does; llama3 doesn't).
+      </span>
+      <OllamaField which="backup" check={status?.backup} placeholder="http://localhost:11434"
+        offlineHint="Is Ollama running on it?" {...shared} />
     </section>
   );
 }
