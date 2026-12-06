@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections import Counter
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
@@ -245,8 +247,13 @@ ALTER TABLE transactions ADD COLUMN cashback_card_id INTEGER
 CREATE INDEX transactions_by_cashback_card ON transactions (cashback_card_id);
 """
 
+# Version 12: the day of the month a card's payment is due, for reminders.
+SCHEMA_V12 = """
+ALTER TABLE holdings ADD COLUMN due_day INTEGER;                    -- a card's payment due day (1-31)
+"""
+
 MIGRATIONS: Tuple[str, ...] = (SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8,
-                               SCHEMA_V9, SCHEMA_V10, SCHEMA_V11)
+                               SCHEMA_V9, SCHEMA_V10, SCHEMA_V11, SCHEMA_V12)
 
 # Safety valve: never create more than this many transactions in one catch-up.
 MAX_CATCH_UP = 1000
@@ -604,15 +611,16 @@ class Store:
         value = self.get_meta("facts_changed_at")
         return datetime.fromisoformat(value) if value else None
 
-    def _insert_transaction(self, tx: Transaction) -> int:
+    def _insert_transaction(self, tx: Transaction, *, keep_id: bool = False) -> int:
         cursor = self.conn.execute(
             """
             INSERT INTO transactions
-                (description, amount_cents, kind, category_id, occurred_on, recurring_id, account_id,
+                (id, description, amount_cents, kind, category_id, occurred_on, recurring_id, account_id,
                  currency, original_cents, cashback_card_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
+                tx.id if keep_id else None,  # None: SQLite picks the next id
                 tx.description.strip(),
                 tx.amount_cents,
                 tx.kind.value,
@@ -637,6 +645,77 @@ class Store:
             if cursor.rowcount:
                 self._mark_facts_changed()
         return cursor.rowcount > 0
+
+    def restore_transaction(self, tx: Transaction) -> bool:
+        """Put a deleted transaction back (undo), under its old id.
+
+        The old id matters: an account's balance counts the transactions added
+        after it was last entered (by id), so a new id could count it twice.
+        A rule, account or card removed since then is no longer linked.
+        Returns False if the id has been taken again.
+        """
+        if tx.id is None or self.get_transaction(tx.id) is not None:
+            return False
+
+        def still_there(table: str, row_id: Optional[int]) -> Optional[int]:
+            found = row_id is not None and self.conn.execute(
+                f"SELECT 1 FROM {table} WHERE id = ?", (row_id,)).fetchone()  # fixed table names
+            return row_id if found else None
+
+        tx = replace(tx, recurring_id=still_there("recurring", tx.recurring_id),
+                     account_id=still_there("holdings", tx.account_id),
+                     cashback_card_id=still_there("holdings", tx.cashback_card_id))
+        with self.conn:
+            self._insert_transaction(tx, keep_id=True)
+            self._mark_facts_changed()
+        return True
+
+    def frequent_entries(self, kind: Kind, since: date, limit: int = 6) -> List[Dict[str, Any]]:
+        """What you add most often (twice or more since ``since``), most used
+        first: the latest description, category and account, and the amount
+        you usually pay. Recurring and cash-back entries are left out, since
+        they're added for you -- and so is anything a recurring rule now adds."""
+        rows = self.conn.execute(
+            _TX_SELECT + " WHERE t.kind = ? AND t.occurred_on >= ? AND t.recurring_id IS NULL "
+            "AND t.cashback_card_id IS NULL ORDER BY t.occurred_on DESC, t.id DESC",
+            (kind.value, since.isoformat()),
+        )
+        repeating = {" ".join(r.description.lower().split()) for r in self.recurring_rules()}
+        groups: Dict[str, List[Transaction]] = {}
+        for row in rows:
+            tx = _row_to_transaction(row)
+            key = " ".join(tx.description.lower().split())
+            if key not in repeating:
+                groups.setdefault(key, []).append(tx)  # newest first
+        ranked = sorted((g for g in groups.values() if len(g) >= 2),
+                        key=lambda g: (len(g), g[0].occurred_on), reverse=True)
+        out = []
+        for group in ranked[:limit]:
+            latest = group[0]
+            # The most common amount; a tie goes to the most recent one.
+            usual = Counter(t.paid_cents for t in group if t.currency == latest.currency).most_common(1)[0][0]
+            out.append({"description": latest.description, "category": latest.category,
+                        "account_id": latest.account_id, "paid_cents": usual, "currency": latest.currency,
+                        "uses": len(group)})
+        return out
+
+    def unlinked_expenses(self, since: date) -> List[Transaction]:
+        """Expenses since ``since`` that no recurring rule added, oldest first."""
+        rows = self.conn.execute(
+            _TX_SELECT + " WHERE t.kind = 'expense' AND t.occurred_on >= ? AND t.recurring_id IS NULL "
+            "ORDER BY t.occurred_on, t.id",
+            (since.isoformat(),),
+        )
+        return [_row_to_transaction(row) for row in rows]
+
+    def card_payments(self, card_id: int, *, after: date, through: date) -> int:
+        """What was paid into a card (transfers from your accounts) after one
+        day, up to and including another, in the card's currency."""
+        return self.conn.execute(
+            "SELECT COALESCE(SUM(to_cents), 0) FROM transfers "
+            "WHERE to_account_id = ? AND occurred_on > ? AND occurred_on <= ?",
+            (card_id, after.isoformat(), through.isoformat()),
+        ).fetchone()[0]
 
     def transactions(
         self, *, limit: Optional[int] = None, month: Optional[str] = None
@@ -1030,8 +1109,8 @@ class Store:
                 """
                 INSERT INTO holdings (asset_type, name, symbol, quantity, manual_value_cents,
                                       bought_on, cost_basis_cents, balance_as_of, currency,
-                                      balance_mark, balance_set_at, is_card, cashback_pct)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(id), 0) FROM transactions), ?, ?, ?)
+                                      balance_mark, balance_set_at, is_card, cashback_pct, due_day)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(id), 0) FROM transactions), ?, ?, ?, ?)
                 """,
                 (
                     holding.asset_type.value,
@@ -1046,6 +1125,7 @@ class Store:
                     _utc_now_precise(),
                     int(holding.is_card),
                     holding.cashback_pct,
+                    holding.due_day,
                 ),
             )
         return cursor.lastrowid
@@ -1072,13 +1152,16 @@ class Store:
         cost_basis_cents: Optional[int] = None,
         balance_as_of: Optional[date] = None,
         cashback_pct: Optional[float] = None,
+        due_day: Optional[int] = None,
         clear: Sequence[str] = (),
     ) -> bool:
         """Change the fields given; ``clear`` names fields to empty
-        ("bought_on", "cost_basis_cents", "cashback_pct")."""
+        ("bought_on", "cost_basis_cents", "cashback_pct", "due_day")."""
         changes: dict = {}
         if cashback_pct is not None:
             changes["cashback_pct"] = cashback_pct
+        if due_day is not None:
+            changes["due_day"] = due_day
         if quantity is not None:
             changes["quantity"] = quantity
         if manual_value_cents is not None:
@@ -1097,7 +1180,7 @@ class Store:
                 "SELECT COALESCE(MAX(id), 0) FROM transactions").fetchone()[0]
             changes["balance_set_at"] = _utc_now_precise()
         for column in clear:
-            if column not in ("bought_on", "cost_basis_cents", "cashback_pct"):
+            if column not in ("bought_on", "cost_basis_cents", "cashback_pct", "due_day"):
                 raise ValueError(f"can't clear {column}")
             changes[column] = None
         if not changes:
@@ -1545,4 +1628,5 @@ def _row_to_holding(row: sqlite3.Row) -> Holding:
         currency=row["currency"],
         is_card=bool(row["is_card"]),
         cashback_pct=row["cashback_pct"],
+        due_day=row["due_day"],
     )

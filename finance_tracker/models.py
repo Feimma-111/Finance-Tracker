@@ -188,7 +188,8 @@ class Holding:
     A credit card is a cash account with ``is_card``: its balance is what you
     owe, as a negative number, so purchases on it subtract like any expense,
     paying it off is a transfer into it, and net worth goes down by what you
-    owe. ``cashback_pct`` is the cash back it gives on every purchase.
+    owe. ``cashback_pct`` is the cash back it gives on every purchase, and
+    ``due_day`` the day of the month its payment is due.
     """
 
     asset_type: AssetType
@@ -203,12 +204,18 @@ class Holding:
     currency: str = HOME_CURRENCY  # cash accounts: the balance's currency
     is_card: bool = False          # a credit card (a cash account whose balance is what you owe)
     cashback_pct: Optional[float] = None  # a card's cash back on every purchase, e.g. 1.5
+    due_day: Optional[int] = None  # a card's payment due day of the month (31 = the month's last day)
 
     def __post_init__(self) -> None:
         if not self.name.strip():
             raise ValueError("name can't be empty")
         if self.is_card and self.asset_type is not AssetType.CASH:
             raise ValueError("only a cash account can be a credit card")
+        if self.due_day is not None:
+            if not self.is_card:
+                raise ValueError("only a credit card has a payment due day")
+            if not 1 <= self.due_day <= 31:
+                raise ValueError("the due day must be between 1 and 31")
         if self.cashback_pct is not None:
             if not self.is_card:
                 raise ValueError("only a credit card has cash back")

@@ -1,6 +1,8 @@
 import { useState } from "react";
-import { api, CSV_EXPORT_URL } from "../api";
+import { api, CSV_EXPORT_URL, type Transaction } from "../api";
+import { accountLabel, useCashAccounts } from "../components/AccountField";
 import { RecurringList } from "../components/RecurringList";
+import { SubscriptionSuggestions } from "../components/Subscriptions";
 import { TransactionList } from "../components/TransactionList";
 import { dateLabel, money, moneyIn, monthLabel } from "../format";
 import { useAsync } from "../hooks";
@@ -10,12 +12,29 @@ import { transactionMatcher } from "../search";
 export function Transactions({ version, onChanged }: { version: number; onChanged: () => void }) {
   const [month, setMonth] = useState<string>(""); // "" = all time
   const [search, setSearch] = useState("");
+  // Filters: "" = everything. Account is an id, or "none" for ones not linked to an account.
+  const [account, setAccount] = useState("");
+  const [category, setCategory] = useState("");
+  const [kind, setKind] = useState("");
   const months = useAsync(api.months, [version]);
   const list = useAsync(() => api.transactions(month || null), [month, version]);
+  const accounts = useCashAccounts(version);
 
   // Name, category, or amount ("coffee", "12.50", ">100", "50-100"); see search.ts.
   const needle = search.trim();
-  const items = (list.data?.items ?? []).filter(transactionMatcher(needle));
+  const all = list.data?.items ?? [];
+  const categories = [...new Set(all.map((t) => t.category))].sort((a, b) => a.localeCompare(b));
+  const filtered = (t: Transaction) =>
+    (!account || (account === "none" ? t.account_id === null : t.account_id === Number(account))) &&
+    (!category || t.category === category) &&
+    (!kind || t.kind === kind);
+  const items = all.filter(transactionMatcher(needle)).filter(filtered);
+  const filtering = !!(account || category || kind);
+  const clearFilters = () => {
+    setAccount("");
+    setCategory("");
+    setKind("");
+  };
   const spent = items.filter((t) => t.kind === "expense").reduce((s, t) => s + t.amount_cents, 0);
   const income = items.filter((t) => t.kind === "income").reduce((s, t) => s + t.amount_cents, 0);
 
@@ -40,6 +59,26 @@ export function Transactions({ version, onChanged }: { version: number; onChange
               {months.data?.map((m) => <option key={m} value={m}>{monthLabel(m)}</option>)}
             </select>
           </div>
+          <div className="filters" role="group" aria-label="Filters">
+            <select aria-label="Account" value={account} onChange={(e) => setAccount(e.target.value)}
+              className={account ? "active" : undefined}>
+              <option value="">All accounts</option>
+              {accounts.map((a) => <option key={a.id} value={a.id}>{accountLabel(a)}</option>)}
+              <option value="none">Not from an account</option>
+            </select>
+            <select aria-label="Category" value={category} onChange={(e) => setCategory(e.target.value)}
+              className={category ? "active" : undefined}>
+              <option value="">All categories</option>
+              {categories.map((c) => <option key={c} value={c}>{c}</option>)}
+            </select>
+            <select aria-label="Type" value={kind} onChange={(e) => setKind(e.target.value)}
+              className={kind ? "active" : undefined}>
+              <option value="">Spending and income</option>
+              <option value="expense">Spending only</option>
+              <option value="income">Income only</option>
+            </select>
+            {filtering && <button className="btn-link" type="button" onClick={clearFilters}>Clear filters</button>}
+          </div>
           {list.data && (
             <div className="summary-strip">
               <span><strong className="num">{items.length}</strong> transactions</span>
@@ -54,12 +93,17 @@ export function Transactions({ version, onChanged }: { version: number; onChange
               <TransactionList
                 items={items}
                 onChanged={onChanged}
-                emptyText={needle ? `Nothing matches “${search.trim()}”.` : "No transactions yet. Tap + Add to record one."}
+                emptyText={
+                  needle ? `Nothing matches “${search.trim()}”.`
+                    : filtering ? "Nothing matches these filters."
+                      : "No transactions yet. Tap + Add to record one."
+                }
               />
             )}
           </div>
         </div>
         <div className="card" style={{ alignSelf: "start" }}>
+          <SubscriptionSuggestions version={version} onChanged={onChanged} />
           <div className="card-head">
             <h2 className="card-title">Recurring</h2>
             <span className="card-subtitle">Added automatically when due</span>

@@ -1,9 +1,11 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { api, LOCKED_EVENT, type Settings as SettingsData } from "./api";
+import { api, LOCKED_EVENT, OFFLINE_EVENT, offlineCopy, retryConnection, type Settings as SettingsData } from "./api";
 import { useCashAccounts } from "./components/AccountField";
+import { CardDueReminder } from "./components/CardDue";
 import { TransactionForm } from "./components/forms";
 import { PasscodeScreen } from "./components/Passcode";
 import { Sheet } from "./components/Sheet";
+import { Toasts } from "./components/Toasts";
 import { UpdateNotice } from "./components/UpdateNotice";
 import { currencySymbol, displayCurrency, displayRate, setDisplayCurrency } from "./format";
 import { applyTheme, useAsync, type ThemeChoice } from "./hooks";
@@ -73,6 +75,7 @@ function MainApp() {
   const [version, setVersion] = useState(0);
   const onChanged = () => setVersion((v) => v + 1);
   const [adding, setAdding] = useState(false);
+  const offlineSince = useOffline();
 
   const profile = useAsync(api.profile, [profileVersion]);
 
@@ -183,6 +186,18 @@ function MainApp() {
         </button>
       </header>
       <main>
+        {offlineSince !== null && (
+          <div className="offline-banner" role="status">
+            <span>
+              Your Mac is asleep or offline, so this is what you last saw
+              {offlineSince ? ` (${savedAtText(offlineSince)})` : ""}. Changes can wait until it's back.
+            </span>
+            <button className="btn-link" type="button" onClick={() => {
+              retryConnection();
+              onChanged();
+            }}>Try again</button>
+          </div>
+        )}
         {travel && (
           <div className="travel-banner" role="status">
             <span>
@@ -210,6 +225,8 @@ function MainApp() {
         )}
       </main>
       <UpdateNotice />
+      <Toasts onChanged={onChanged} />
+      {offlineSince === null && <CardDueReminder version={version} onChanged={onChanged} />}
 
       {/* Phones: an iOS-style tab bar replaces the top navigation. */}
       <nav className="tabbar" aria-label="Main">
@@ -234,6 +251,27 @@ function MainApp() {
       )}
     </div>
   );
+}
+
+/** null while the Mac answers; when it doesn't, when the copy being shown was saved ("" if unknown). */
+function useOffline(): string | null {
+  const [since, setSince] = useState<string | null>(offlineCopy);
+  useEffect(() => {
+    const update = (event: Event) => setSince((event as CustomEvent<string | null>).detail);
+    window.addEventListener(OFFLINE_EVENT, update);
+    return () => window.removeEventListener(OFFLINE_EVENT, update);
+  }, []);
+  return since;
+}
+
+/** "saved 9:41 PM" today, or "saved Dec 3, 9:41 PM". */
+function savedAtText(iso: string): string {
+  const saved = new Date(iso);
+  if (Number.isNaN(saved.getTime())) return "";
+  const time = saved.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" });
+  return saved.toDateString() === new Date().toDateString()
+    ? `saved ${time}`
+    : `saved ${saved.toLocaleDateString("en-US", { month: "short", day: "numeric" })}, ${time}`;
 }
 
 function Welcome({ onDone }: { onDone: () => void }) {

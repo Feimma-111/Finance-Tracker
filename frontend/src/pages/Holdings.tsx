@@ -6,7 +6,7 @@ import {
 import { accountLabel } from "../components/AccountField";
 import { AiStatusLine, isOnline } from "../components/AiParts";
 import { AllocationDonut, NetWorthChart } from "../components/charts";
-import { HoldingForm } from "../components/forms";
+import { HoldingForm, DueDayField } from "../components/forms";
 import { Sheet } from "../components/Sheet";
 import {
   assetMeta, currencySymbol, dateCompact, dateLabel, money, moneyIn, quantity, seriesVar, signedMoney, todayIso,
@@ -15,6 +15,7 @@ import { pressRow, useAsync, useNarrow } from "../hooks";
 import { AssetIcon } from "../icons";
 import { DateInput } from "../components/DateInput";
 import { EditTransactionSheet } from "../components/TransactionList";
+import { PayCardSheet } from "../components/PayCardSheet";
 
 export function Holdings({ version, onChanged }: { version: number; onChanged: () => void }) {
   const worth = useAsync(api.netWorth, [version]);
@@ -675,7 +676,12 @@ function Activity({ line, onEdit, onChanged, version }: { line: NetWorthLine; on
           Greyed items came before the {card ? "amount owed" : "balance"} was set, so they're already in it.
         </p>
       )}
-      {sheet === "pay" && <PayCardSheet card={line} version={version} onClose={() => setSheet(null)} onSaved={saved} />}
+      {sheet === "pay" && (
+        <PayCardSheet
+          card={{ id: line.id, name: line.name, currency: line.currency, owed_cents: -(line.balance_cents ?? 0) }}
+          version={version} onClose={() => setSheet(null)} onSaved={saved}
+        />
+      )}
       {sheet === "cashout" && (
         <CashOutSheet card={line} version={version} onClose={() => setSheet(null)} onSaved={saved} />
       )}
@@ -828,69 +834,6 @@ function CashbackPanel({ cashback: c, currency, onOpen }: { cashback: Cashback; 
   );
 }
 
-/** Pay the card from a bank account: a transfer, not spending (the purchases already counted). */
-function PayCardSheet({ card, version, onClose, onSaved }: { card: NetWorthLine; version: number; onClose: () => void; onSaved: () => void }) {
-  const holdings = useAsync(api.holdings, [version]);
-  const banks = (holdings.data ?? []).filter((h) => h.asset_type === "cash" && !h.is_card);
-  const owed = card.balance_cents !== null ? -card.balance_cents : 0;
-  const [from, setFrom] = useState<number | null>(null);
-  const [amount, setAmount] = useState(owed > 0 ? (owed / 100).toFixed(2) : "");
-  const [date, setDate] = useState(todayIso());
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const source = banks.find((b) => b.id === from) ?? banks[0];
-
-  async function save(event: FormEvent) {
-    event.preventDefault();
-    setBusy(true);
-    setError(null);
-    try {
-      await api.addTransfer({ from_account_id: source.id, to_account_id: card.id, amount, occurred_on: date, note: "Card payment" });
-      onSaved();
-    } catch (e) {
-      setError((e as Error).message);
-      setBusy(false);
-    }
-  }
-
-  return (
-    <Sheet title={`Pay ${card.name}`} onClose={onClose}>
-      {holdings.data && !source ? (
-        <p className="hint" style={{ margin: 0 }}>Add your bank account on the Holdings page first, so the payment has somewhere to come from.</p>
-      ) : source && (
-        <form className="form" onSubmit={save}>
-          <label className="field">
-            <span>Paid from</span>
-            <select value={source.id} onChange={(e) => setFrom(Number(e.target.value))}>
-              {banks.map((b) => <option key={b.id} value={b.id}>{accountLabel(b)}</option>)}
-            </select>
-          </label>
-          <div className="field-row">
-            <label className="field">
-              <span>Amount</span>
-              <div className="money-input">
-                <i>{currencySymbol(source.currency)}</i>
-                <input type="text" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0.00" required autoFocus />
-              </div>
-            </label>
-            <label className="field">
-              <span>Date</span>
-              <DateInput value={date} onChange={setDate} />
-            </label>
-          </div>
-          <p className="hint" style={{ margin: 0 }}>
-            {owed > 0 ? `You owe ${moneyIn(owed, card.currency)} now. ` : ""}
-            A payment moves money from your bank to the card. It isn't new spending: the purchases already counted when
-            you made them.
-          </p>
-          {error && <p className="message error" style={{ margin: 0 }}>{error}</p>}
-          <button className="btn btn-primary" type="submit" disabled={busy}>{busy ? "Paying…" : "Record payment"}</button>
-        </form>
-      )}
-    </Sheet>
-  );
-}
-
 /** Cash back you cashed out: income into a bank account, or a statement credit on the card. */
 function CashOutSheet({ card, version, onClose, onSaved }: { card: NetWorthLine; version: number; onClose: () => void; onSaved: () => void }) {
   const holdings = useAsync(api.holdings, [version]);
@@ -983,6 +926,8 @@ function EditHoldingSheet({ line, onClose, onSaved }: { line: NetWorthLine; onCl
   const [value, setValue] = useState(startValue);
   const startPct = line.cashback_pct !== null ? String(line.cashback_pct) : "";
   const [pct, setPct] = useState(startPct);
+  const startDue = line.due_day !== null ? String(line.due_day) : "";
+  const [dueDay, setDueDay] = useState(startDue);
   const [boughtOn, setBoughtOn] = useState(line.bought_on ?? "");
   const [avgPrice, setAvgPrice] = useState(
     line.cost_basis_cents !== null && line.quantity ? (line.cost_basis_cents / 100 / line.quantity).toFixed(2) : "",
@@ -1005,6 +950,7 @@ function EditHoldingSheet({ line, onClose, onSaved }: { line: NetWorthLine; onCl
           // Only send the balance if it changed, so saving a rename doesn't reset the "as of" date.
           : value !== originalValue ? { value } : {}),
         ...(card && pct.trim() !== startPct ? { cashback_pct: pct.trim() } : {}),
+        ...(card && dueDay.trim() !== startDue ? { due_day: Number(dueDay.trim() || 0) } : {}),
       });
       onSaved();
     } catch (e) {
@@ -1079,13 +1025,16 @@ function EditHoldingSheet({ line, onClose, onSaved }: { line: NetWorthLine; onCl
           </label>
         )}
         {card && (
-          <label className="field">
-            <span>Cash back on every purchase</span>
-            <div className="money-input percent-input">
-              <input type="text" inputMode="decimal" value={pct} onChange={(e) => setPct(e.target.value)} placeholder="1.5" />
-              <i>%</i>
-            </div>
-          </label>
+          <div className="field-row">
+            <label className="field">
+              <span>Cash back on every purchase</span>
+              <div className="money-input percent-input">
+                <input type="text" inputMode="decimal" value={pct} onChange={(e) => setPct(e.target.value)} placeholder="1.5" />
+                <i>%</i>
+              </div>
+            </label>
+            <DueDayField value={dueDay} onChange={setDueDay} />
+          </div>
         )}
         {error && <p className="message error" style={{ margin: 0 }}>{error}</p>}
         <button className="btn btn-primary" type="submit" disabled={busy}>Save</button>

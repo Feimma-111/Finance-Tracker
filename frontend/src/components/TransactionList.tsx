@@ -1,9 +1,15 @@
 import { Fragment, useState, type FormEvent, type KeyboardEvent } from "react";
 import { api, type Frequency, type Kind, type Transaction } from "../api";
-import { currencySymbol, dateLabel, displayCurrency, FREQUENCIES, frequencyText, money, moneyIn, monthLabel, todayIso } from "../format";
+import { resolveAmount } from "../amountMath";
+import {
+  currencyDecimals, currencySymbol, dateLabel, displayCurrency, FREQUENCIES, frequencyText, money, moneyIn, monthLabel,
+  todayIso,
+} from "../format";
 import { useAsync } from "../hooks";
 import { CategoryIcon } from "../icons";
 import { AccountField, useCashAccounts } from "./AccountField";
+import { AmountField } from "./AmountField";
+import { showToast } from "./Toasts";
 import { Sheet } from "./Sheet";
 import { DateInput } from "./DateInput";
 
@@ -144,7 +150,6 @@ export function EditTransactionSheet({ tx, onClose, onSaved }: { tx: Transaction
   const [applyToMatching, setApplyToMatching] = useState(true);
   const [repeat, setRepeat] = useState<Frequency | "">("");
   const [fillMissing, setFillMissing] = useState(false);
-  const [confirmDelete, setConfirmDelete] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -159,7 +164,8 @@ export function EditTransactionSheet({ tx, onClose, onSaved }: { tx: Transaction
     setError(null);
     try {
       await api.updateTransaction(tx.id, {
-        kind, description, amount, category, occurred_on: date, account_id: account,
+        kind, description, amount: resolveAmount(amount, currencyDecimals(currency)), category, occurred_on: date,
+        account_id: account,
         apply_category_to_matching: categoryChanged && matching > 0 && applyToMatching,
       });
       if (repeat) await api.makeRecurring(tx.id, repeat, fillMissing);
@@ -170,11 +176,16 @@ export function EditTransactionSheet({ tx, onClose, onSaved }: { tx: Transaction
     }
   }
 
+  // No "are you sure?": it's deleted at once, with a few seconds to undo it.
   async function remove() {
     setBusy(true);
     try {
-      await api.deleteTransaction(tx.id);
+      const { deleted } = await api.deleteTransaction(tx.id);
       onSaved();
+      showToast({
+        text: `Deleted “${deleted.description}”`,
+        action: { label: "Undo", run: () => api.restoreTransaction(deleted) },
+      });
     } catch (e) {
       setError((e as Error).message);
       setBusy(false);
@@ -186,7 +197,7 @@ export function EditTransactionSheet({ tx, onClose, onSaved }: { tx: Transaction
       <div className="sheet-hero">
         <CategoryIcon category={category || tx.category} hint={description} size={52} />
         <strong className={kind === "income" ? "amount-income" : ""}>
-          {kind === "income" ? "+" : "−"}{currencySymbol(currency)}{amount || "0.00"}
+          {kind === "income" ? "+" : "−"}{currencySymbol(currency)}{resolveAmount(amount, currencyDecimals(currency)) || "0.00"}
         </strong>
       </div>
       <form className="form" onSubmit={save}>
@@ -202,13 +213,7 @@ export function EditTransactionSheet({ tx, onClose, onSaved }: { tx: Transaction
           <input type="text" value={description} onChange={(e) => setDescription(e.target.value)} required />
         </label>
         <div className="field-row">
-          <label className="field">
-            <span>Amount</span>
-            <div className="money-input">
-              <i>{currencySymbol(currency)}</i>
-              <input type="text" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} required />
-            </div>
-          </label>
+          <AmountField value={amount} onChange={setAmount} currency={currency} required />
           <label className="field">
             <span>Date</span>
             <DateInput value={date} onChange={setDate} required />
@@ -257,17 +262,9 @@ export function EditTransactionSheet({ tx, onClose, onSaved }: { tx: Transaction
         {error && <p className="message error" style={{ margin: 0 }}>{error}</p>}
         <button className="btn btn-primary" type="submit" disabled={busy}>Save</button>
         <div className="sheet-danger">
-          {confirmDelete ? (
-            <>
-              <span className="subtle">Delete for good? This can't be undone.</span>
-              <button type="button" className="btn btn-small btn-danger" onClick={remove} disabled={busy}>Delete</button>
-              <button type="button" className="btn btn-small" onClick={() => setConfirmDelete(false)}>Keep</button>
-            </>
-          ) : (
-            <button type="button" className="btn-link danger-link" onClick={() => setConfirmDelete(true)}>
-              Delete transaction
-            </button>
-          )}
+          <button type="button" className="btn-link danger-link" onClick={remove} disabled={busy}>
+            Delete transaction
+          </button>
         </div>
       </form>
     </Sheet>

@@ -29,12 +29,14 @@ Ollama. Backed by 230+ tests.
 
 | | |
 |---|---|
-| **Spending** | Transactions with categories, recurring bills, CSV import, transfers, and search by name or amount. Charts show where the money went and how this month is pacing against last month. |
+| **Spending** | Transactions with categories, recurring bills, CSV import, transfers, search by name or amount, and filters by account, category, and type. Repeating charges that aren't set up yet are spotted as likely subscriptions. Charts show where the money went and how this month is pacing against last month. |
+| **Quick entry** | One tap adds again what you buy often. Amount boxes do math (`18.40+15%` for a tip, `64/3` to split a bill). Deleting has **Undo** instead of "are you sure?". |
 | **Accounts** | Bank accounts whose balances follow the transactions you link to them, in US dollars or other currencies. |
-| **Credit cards** | What you owe, payments from your bank, and the cash back you earn and cash out. |
+| **Credit cards** | What you owe, payments from your bank, the cash back you earn and cash out, and a reminder when a payment is due. |
 | **Investments** | Stocks, crypto, and gold priced live, with gains since you bought and over any period (1W to All), Robinhood style. |
 | **Planning** | Monthly caps per category, ranked savings goals, your pay and how often you're paid, and your next paycheck. |
 | **AI analyst** | Monthly reviews, questions answered from exact lookups, a close look at any categories, a savings check, and a summary of your investments. Every number is computed by the app, never by the model. |
+| **Phone app** | Installs on your home screen. While the computer running it is asleep, it still opens and shows what you last saw. |
 | **Safety** | Passcode lock, automatic backups, schema upgrades that back up first, and data stored outside the project folder. |
 
 ---
@@ -112,8 +114,12 @@ The web app has four pages: **Home**, **Transactions**, **Holdings**, and
 - **Category caps:** a bar per capped category, with a marker for how much of
   the month has gone. A label reads **On track**, **Close to the cap**, or
   **Over by $X**.
-- **Savings goals** and **Upcoming** bills and paychecks.
+- **Savings goals** and **Upcoming** bills, paychecks, and card payments.
 - **Net worth** with its trend, and the AI review of the month.
+- **Card payment reminder:** when a card's payment is due within 5 days and no
+  payment has been recorded since its last due date, a reminder pops up when
+  you open the app, with a **Pay** button. **Remind me later** waits until
+  the next time you open it.
 
 ### Transactions
 
@@ -121,12 +127,22 @@ The web app has four pages: **Home**, **Transactions**, **Holdings**, and
   from what you've used before for the same description. Pick which account it
   was **paid from** (or **paid into**) so that account's balance stays up to
   date.
+  - **Add again:** the things you've added most in the last 4 months sit at the
+    top as chips ("Boba $6.50"). One tap fills in the name, category, usual
+    amount, and account. Anything a recurring rule already adds is left out.
+  - **Math in the amount:** type `18.40+15%`, `64/3`, or `12.50+3.25` and the
+    result shows as you type. A row of `+ − × ÷ %` keys appears while the box
+    has focus, since a phone's number keyboard has none. A percent works like
+    a calculator's: `a+15%` adds 15% of a.
 - **Repeat:** choose weekly, every 2 weeks, monthly, or yearly, and future
   occurrences are added automatically. An existing transaction can also be
   turned into a recurring one.
 - **Editing:** click any transaction to edit or delete it. When you change a
   category, the app offers to move every other transaction with the same
   description too.
+- **Undo:** a delete happens at once, and a bar along the bottom offers
+  **Undo** for a few seconds. The transaction comes back exactly as it was,
+  links included.
 - **Search:** the search box matches every word you type.
 
   | Type | Finds |
@@ -137,6 +153,15 @@ The web app has four pages: **Home**, **Transactions**, **Holdings**, and
   | `>100`, `<=20` | more than $100, $20 or less |
   | `50-100` | between $50 and $100 |
   | `coffee >5` | coffee over $5 |
+
+- **Filters:** narrow the list to one account (say, your card, or "not from
+  an account"), one category, or just spending or just income. The totals
+  above the list follow the filters.
+- **Looks like a subscription:** charges with the same name, a steady gap
+  (about a week, two weeks, a month, or a year), and a steady price that
+  aren't recurring rules yet. **Make it recurring** starts a rule from the
+  latest charge, so future ones are added for you. **Not one** stops
+  suggesting it.
 
 - **Import a CSV** (Settings → Import transactions) from your bank or a
   spreadsheet. It works in two steps:
@@ -161,7 +186,8 @@ what moved it.
   - If the app and your bank drift apart, enter the bank's number again and it
     starts over from there.
 - **Credit cards:**
-  - Enter what you owe today and the card's cash back rate.
+  - Enter what you owe today, the card's cash back rate, and optionally the
+    day of the month its payment is due (for the reminder).
   - A purchase you add with the card counts as spending that day and raises
     what you owe.
   - **Pay card** records a payment from your bank. It's a transfer, not more
@@ -370,6 +396,7 @@ math or writes SQL itself:
   | 9 | goal ranking |
   | 10 | a color per goal |
   | 11 | credit cards and cash back |
+  | 12 | a card's payment due day |
 
 ### Balances that follow transactions
 
@@ -399,6 +426,29 @@ Cash back is estimated in `cards.py` from the purchases linked to the card,
 minus refunds. A cash-out is income that points back at the card
 (`cashback_card_id`), paid into a bank account or onto the card as a statement
 credit.
+
+A card's due date (`cards.next_due`) is its due day this month, or next month
+once that day has passed; the 31st means the month's last day. It counts as
+paid when a transfer into the card has been recorded after the previous due
+date.
+
+### Spotting subscriptions
+
+`subscriptions.find` groups expenses that no rule added by description
+(ignoring case and spacing). For each group, it walks back from the latest
+charge while the gaps between charges fit one cadence:
+
+| Cadence | Gap | Charges needed |
+|---|---|---|
+| Weekly | 6–8 days | 4 |
+| Every 2 weeks | 13–16 days | 3 |
+| Monthly | 27–33 days | 3 |
+| Yearly | 355–375 days | 2 |
+
+Then the run's price has to be steady (the highest at most 25% above the
+lowest), and the next charge can't be overdue by more than a week. Only the
+latest run counts, so a gym you paused and picked up again is found from the
+months since you came back.
 
 ### Keeping the AI honest
 
@@ -488,6 +538,20 @@ known. Each goal then shows what it needs from every paycheck.
   - `UpdateNotice` notices when the server has a newer build and offers a
     **Reload** button. It never reloads on its own, so a half-filled form isn't
     lost.
+- **While the computer sleeps:** `public/sw.js` is a service worker that keeps
+  a copy of the page and of what the API last returned.
+  - When the server answers, everything comes from it as usual (so updates
+    still show up at once) and the copy is refreshed.
+  - When it doesn't (3 seconds for the page; for data, 4 seconds and then a
+    quick check of whether the server is there at all, since live prices can
+    be slow), the copy is returned with an `X-Offline-Copy` header.
+  - `api.ts` sees the header and shows "Your Mac is asleep or offline", and
+    refuses changes right away instead of letting them hang.
+  - The AI, downloads, and sign-in are never kept.
+- **Undo** works because deleting returns the whole transaction, and
+  `POST /api/transactions/restore` puts it back under its **old id**. The id
+  matters: an account's balance counts transactions added after its balance
+  was entered by id, so a new id could count it twice.
 
 ### Project layout
 
@@ -498,7 +562,8 @@ finance_tracker/
   store.py                    SQLite schema, migrations, every query
   reports.py                  monthly stats, caps, goals, pay math (pure)
   portfolio.py                investment gains, chart series, balances (pure)
-  cards.py                    credit card cash back (pure)
+  cards.py                    credit card cash back and due dates (pure)
+  subscriptions.py            spotting subscriptions among your charges (pure)
   prices.py                   Yahoo prices and exchange rates, with a cache
   api.py                      REST API (FastAPI) and the static site
   auth.py                     passcode hashing, sessions, lockout
@@ -515,7 +580,9 @@ frontend/src/
   App.tsx                     routing, refresh counter, lock screen
   pages/                      Dashboard, Transactions, Holdings, Settings
   components/                 charts, forms, sheets, AI panels
+  amountMath.ts               math in amount boxes ("18.40+15%")
   styles.css                  design tokens (light + dark) and layout
+frontend/public/sw.js         service worker: the copy shown while the computer sleeps
 tests/                        unit tests, API tests, scripted terminal sessions
 deploy/                       Mac app, systemd service, backup script
 docs/raspberry-pi.md          plan for an always-on Raspberry Pi
@@ -538,7 +605,11 @@ also serves interactive docs at **http://127.0.0.1:8000/docs**.
 | GET | `/api/categories?kind=` | category names, most used first |
 | GET | `/api/categories/suggest?description=` | the category used before for a description |
 | GET / POST | `/api/transactions` | list / add |
-| GET / PATCH / DELETE | `/api/transactions/{id}` | one / edit (optionally recategorize matching ones) / delete |
+| GET / PATCH / DELETE | `/api/transactions/{id}` | one / edit (optionally recategorize matching ones) / delete (returns it, for undo) |
+| POST | `/api/transactions/restore` | undo a delete: put it back under its old id |
+| GET | `/api/transactions/frequent?kind=` | what you add most often lately (Add again) |
+| GET | `/api/subscriptions` | charges that look like subscriptions, not yet recurring |
+| POST | `/api/subscriptions/dismiss` | "not a subscription": stop suggesting it |
 | POST | `/api/transactions/{id}/recurring` | make it the start of a recurring rule |
 | GET | `/api/transactions.csv` | CSV download |
 | POST | `/api/import/preview` · `/api/import` | preview a CSV / import its new rows |
@@ -550,6 +621,7 @@ also serves interactive docs at **http://127.0.0.1:8000/docs**.
 | PATCH / DELETE | `/api/holdings/{id}` | edit / remove |
 | GET | `/api/holdings/{id}/activity` | what moved an account; an investment's purchase; a card's cash back |
 | POST | `/api/holdings/{id}/cashouts` | record cash back cashed out from a card |
+| GET | `/api/cards/due` | each card's next due date, what's owed, and whether it's been paid |
 | GET | `/api/quotes/{symbol}` | live price (used to check tickers) |
 | GET | `/api/net-worth` | value everything; liquid and card totals; records today's snapshot |
 | GET | `/api/net-worth/history` | daily snapshots |
@@ -590,6 +662,7 @@ also serves interactive docs at **http://127.0.0.1:8000/docs**.
 | **Web attacks** | Every query is parameterized. React escapes all text, including AI answers and imported CSVs. Same-site cookies and a JSON-only API block cross-site requests. |
 | **Data on disk** | One SQLite file, readable only by your user account, outside the project folder. `*.db`, `data/`, and `exports/` are gitignored as an extra guard. |
 | **What leaves your computer** | Ticker symbols, sent to Yahoo for prices and headlines. The AI runs on your own hardware. |
+| **The copy on your phone** | What the app last showed is kept in the browser on each device, for when the computer sleeps. Locking the app, or being signed out, erases it, so it can't be seen without the passcode. |
 
 **Where the data lives:**
 
@@ -637,7 +710,9 @@ devices:
 
    It opens full-screen with its own icon and a bottom tab bar.
 
-The computer has to be awake with the server running.
+The computer has to be awake with the server running to add or change
+anything. While it's asleep, the phone app still opens and shows what you last
+saw, with a note saying so.
 [docs/raspberry-pi.md](docs/raspberry-pi.md) is a step-by-step plan for
 moving it to an always-on Raspberry Pi. `deploy/` has its systemd service and
 a script that pulls backups to another machine.
@@ -695,11 +770,13 @@ The API tests skip themselves if the web packages aren't installed.
 Built: the core ledger; SQLite storage; live prices; the web dashboard; the AI
 analyst and question chat; the passcode lock and phone access; backups;
 multiple currencies and transfers; caps; ranked savings goals; pay and
-paychecks; credit cards with cash back; and the Mac app.
+paychecks; credit cards with cash back and due-date reminders; quick add,
+amount math, undo, and filters; subscription spotting; an AI backup on the
+laptop; the phone app working while the computer sleeps; and the Mac app.
 
 Next:
 
 - [ ] An always-on Raspberry Pi ([plan](docs/raspberry-pi.md))
 - [ ] Wake-on-LAN, to turn the AI computer on from the app
-- [ ] Ideas: subscription detection, a cash-flow forecast, split expenses,
-      tags, import rules, notifications, and a calendar view of spending
+- [ ] Ideas: a cash-flow forecast, split expenses, tags, import rules,
+      notifications, and a calendar view of spending

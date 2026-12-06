@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import {
-  api, BACKUP_DOWNLOAD_URL, CSV_EXPORT_URL, LOCKED_EVENT, type AiStatus, type OllamaCheck, type PaySchedule,
+  api, BACKUP_DOWNLOAD_URL, CSV_EXPORT_URL, forgetSavedCopy, LOCKED_EVENT, type AiStatus, type OllamaCheck, type PaySchedule,
   type Settings as SettingsData,
 } from "../api";
 import { useCashAccounts } from "../components/AccountField";
@@ -213,6 +213,7 @@ function PasscodeSettings() {
 
   async function lockNow() {
     await api.logout().catch(() => {});
+    forgetSavedCopy(); // the copy kept for when the Mac sleeps
     window.dispatchEvent(new Event(LOCKED_EVENT));
   }
 

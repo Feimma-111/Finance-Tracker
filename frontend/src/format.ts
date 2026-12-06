@@ -18,6 +18,9 @@ export const frequencyText = (f: Frequency) => FREQUENCIES.find((x) => x.value =
 const WHOLE = new Set(["TWD", "JPY", "KRW"]); // shown without decimals
 const formats = new Map<string, Intl.NumberFormat>();
 
+/** Digits after the point: 0 for NT$, ¥ and ₩, 2 otherwise. */
+export const currencyDecimals = (currency: string) => (WHOLE.has(currency) ? 0 : 2);
+
 function formatter(currency: string, compact = false): Intl.NumberFormat {
   const key = `${currency}:${compact}`;
   let f = formats.get(key);

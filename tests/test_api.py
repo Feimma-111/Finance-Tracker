@@ -64,7 +64,7 @@ class ApiTests(unittest.TestCase):
         self.assertEqual({t["description"] for t in listing["items"]}, {"Coffee", "Paycheck"})
 
         tx_id = created.json()["id"]
-        self.assertEqual(self.client.delete(f"/api/transactions/{tx_id}").status_code, 204)
+        self.assertEqual(self.client.delete(f"/api/transactions/{tx_id}").status_code, 200)
         self.assertEqual(self.client.delete(f"/api/transactions/{tx_id}").status_code, 404)
 
     def test_edit_transaction(self):

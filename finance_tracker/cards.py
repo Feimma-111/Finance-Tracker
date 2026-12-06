@@ -17,10 +17,15 @@ Cash back has two sides:
 
 Cashing out usually takes everything there is, so what you've earned since
 the last cash-out is roughly what's waiting for you now.
+
+A card can also have the day of the month its payment is due
+(``Holding.due_day``). The app reminds you as that day gets close, unless a
+payment into the card has been recorded since the last due date.
 """
 
 from __future__ import annotations
 
+import calendar
 from dataclasses import dataclass
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
@@ -128,3 +133,26 @@ def describe_cards(cards: Sequence[Tuple[Holding, int, CashbackSummary]], today:
             text += f", and {format_amount(summary.cashed_out_year_cents, card.currency)} cashed out so far this year"
         lines.append(text + ".")
     return lines
+
+
+# ---------------------------------------------------------------- due dates
+
+
+def due_in(due_day: int, year: int, month: int) -> date:
+    """A month's due date: a day past the month's end (the 31st in April) is its last day."""
+    return date(year, month, min(due_day, calendar.monthrange(year, month)[1]))
+
+
+def next_due(due_day: int, today: date) -> date:
+    """The next payment due date: today, or the first one after it."""
+    this_month = due_in(due_day, today.year, today.month)
+    if this_month >= today:
+        return this_month
+    year, month = (today.year + 1, 1) if today.month == 12 else (today.year, today.month + 1)
+    return due_in(due_day, year, month)
+
+
+def previous_due(due_day: int, due: date) -> date:
+    """The due date the month before ``due``: payments after it count toward ``due``."""
+    year, month = (due.year - 1, 12) if due.month == 1 else (due.year, due.month - 1)
+    return due_in(due_day, year, month)

@@ -27,7 +27,12 @@ POST   /api/transactions             add one
 GET    /api/transactions/{id}        one transaction (+ how many share its description)
 PATCH  /api/transactions/{id}        edit it (optionally recategorize matching ones)
 POST   /api/transactions/{id}/recurring   make it the start of a recurring rule
-DELETE /api/transactions/{id}        delete one
+DELETE /api/transactions/{id}        delete one (returns it, for undo)
+POST   /api/transactions/restore     undo a delete: put it back under its old id
+GET    /api/transactions/frequent?kind=   what you add most often lately (quick add)
+GET    /api/subscriptions            charges that look like subscriptions, not yet recurring
+POST   /api/subscriptions/dismiss    "not a subscription": stop suggesting it
+GET    /api/cards/due                each card's next payment due date, owed, and paid or not
 GET    /api/transactions.csv         download everything as CSV
 GET    /api/backups                  automatic backups (made daily, and before imports)
 POST   /api/backups                  back up now
@@ -106,7 +111,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import auth, backup, cards, importer, portfolio, reports
+from . import auth, backup, cards, importer, portfolio, reports, subscriptions
 from .analyst import (
     AIError,
     AIUnavailable,
@@ -191,6 +196,7 @@ class HoldingIn(BaseModel):
     avg_price: Optional[str] = Field(None, max_length=30, description="average price paid per unit, e.g. '210.50'")
     is_card: bool = Field(False, description="a credit card (asset_type cash): value is what you owe")
     cashback_pct: Optional[str] = Field(None, max_length=10, description="a card's cash back on everything, e.g. '1.5'")
+    due_day: Optional[int] = Field(None, ge=1, le=31, description="a card's payment due day of the month")
 
 
 class CashoutIn(BaseModel):
@@ -213,6 +219,26 @@ class TransactionUpdate(BaseModel):
     apply_category_to_matching: bool = False
 
 
+class RestoreIn(BaseModel):
+    """A deleted transaction, exactly as DELETE /api/transactions/{id} returned it."""
+
+    id: int
+    description: str = Field(max_length=200)
+    amount_cents: int
+    category: str = Field(max_length=60)
+    occurred_on: str
+    kind: Kind
+    recurring_id: Optional[int] = None
+    account_id: Optional[int] = None
+    currency: str = Field(HOME_CURRENCY, max_length=3)
+    original_cents: Optional[int] = None
+    cashback_card_id: Optional[int] = None
+
+
+class DismissIn(BaseModel):
+    description: str = Field(max_length=200)
+
+
 class MakeRecurringIn(BaseModel):
     frequency: Frequency
     fill_missing: bool = False  # also add occurrences between then and today that aren't in your list
@@ -226,6 +252,7 @@ class HoldingUpdate(BaseModel):
     bought_on: Optional[str] = None  # "" clears it
     avg_price: Optional[str] = Field(None, max_length=30)  # "" clears it
     cashback_pct: Optional[str] = Field(None, max_length=10)  # a card's; "" clears it
+    due_day: Optional[int] = Field(None, ge=0, le=31)  # a card's payment due day; 0 clears it
 
 
 class RecurringIn(BaseModel):
@@ -251,6 +278,10 @@ THEMES = ("system", "light", "dark")
 AI_SERVERS = (("ai_url", "ai_model", False), ("ai_backup_url", "ai_backup_model", True))
 # The backup until you change it: Ollama on the computer running this app.
 DEFAULT_BACKUP_URL = "http://localhost:11434"
+# Quick-add suggestions come from what you've added this many days back.
+FREQUENT_DAYS = 120
+# Subscriptions are looked for this many days back (a yearly one needs two charges).
+SUBSCRIPTION_DAYS = 800
 
 
 class PasscodeIn(BaseModel):
@@ -882,6 +913,24 @@ def create_app(
             raise HTTPException(404, f"no recurring rule with id {rule_id}")
         return Response(status_code=204)
 
+    @app.get("/api/subscriptions")
+    def subscription_suggestions(store: Store = Depends(get_store)) -> List[Dict[str, Any]]:
+        """Charges that look like subscriptions but aren't recurring rules yet.
+        Ones you dismissed, and ones a rule already covers, are left out."""
+        now = today()
+        skip = set(_dismissed_subscriptions(store)) | {subscriptions.key(r.description) for r in store.recurring_rules()}
+        found = subscriptions.find(store.unlinked_expenses(now - timedelta(days=SUBSCRIPTION_DAYS)), now, skip=skip)
+        return [s.to_json() for s in found]
+
+    @app.post("/api/subscriptions/dismiss", status_code=204)
+    def dismiss_subscription(body: DismissIn, store: Store = Depends(get_store)) -> Response:
+        """"Not a subscription": stop suggesting this one."""
+        dismissed = _dismissed_subscriptions(store)
+        name = subscriptions.key(body.description)
+        if name and name not in dismissed:
+            store.set_setting("subscriptions_dismissed", json.dumps(dismissed + [name]))
+        return Response(status_code=204)
+
     # ------------------------------------------------- transactions
 
     @app.get("/api/summary")
@@ -924,6 +973,27 @@ def create_app(
     ) -> Dict[str, Any]:
         rows = store.transactions(limit=limit, month=_month_or_400(month))
         return {"items": [_tx_json(tx) for tx in rows], "total": store.transaction_count()}
+
+    @app.get("/api/transactions/frequent")
+    def frequent_entries(kind: Kind = Kind.EXPENSE, store: Store = Depends(get_store)) -> List[Dict[str, Any]]:
+        """What you add most often lately, for one-tap filling of the add form."""
+        return store.frequent_entries(kind, today() - timedelta(days=FREQUENT_DAYS))
+
+    @app.post("/api/transactions/restore", status_code=201)
+    def restore_transaction(body: RestoreIn, store: Store = Depends(get_store)) -> Dict[str, Any]:
+        """Undo a delete: put the transaction back as it was, under its old id."""
+        try:
+            tx = Transaction(
+                description=body.description, amount_cents=body.amount_cents, category=body.category,
+                occurred_on=date.fromisoformat(body.occurred_on), kind=body.kind, id=body.id,
+                recurring_id=body.recurring_id, account_id=body.account_id, currency=check_currency(body.currency),
+                original_cents=body.original_cents, cashback_card_id=body.cashback_card_id,
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+        if not store.restore_transaction(tx):
+            raise HTTPException(409, "It can't be put back anymore. Add it again instead.")
+        return _tx_json(store.get_transaction(tx.id))
 
     @app.post("/api/transactions", status_code=201)
     def add_transaction(body: TransactionIn, store: Store = Depends(get_store)) -> Dict[str, Any]:
@@ -1010,11 +1080,14 @@ def create_app(
         return {**_rule_json(store.get_recurring(result["rule_id"])),
                 "linked": result["linked"], "created": result["created"]}
 
-    @app.delete("/api/transactions/{tx_id}", status_code=204)
-    def delete_transaction(tx_id: int, store: Store = Depends(get_store)) -> Response:
-        if not store.delete_transaction(tx_id):
+    @app.delete("/api/transactions/{tx_id}")
+    def delete_transaction(tx_id: int, store: Store = Depends(get_store)) -> Dict[str, Any]:
+        """Delete it, and return everything about it so that it can be put back (undo)."""
+        tx = store.get_transaction(tx_id)
+        if tx is None or not store.delete_transaction(tx_id):
             raise HTTPException(404, f"no transaction with id {tx_id}")
-        return Response(status_code=204)
+        return {"deleted": {**_tx_json(tx), "original_cents": tx.original_cents,
+                            "cashback_card_id": tx.cashback_card_id}}
 
     def import_args(body: ImportIn):
         mapping = importer.Mapping(**body.mapping.model_dump()) if body.mapping else None
@@ -1213,6 +1286,28 @@ def create_app(
     def list_holdings(store: Store = Depends(get_store)) -> List[Dict[str, Any]]:
         return [_holding_json(h) for h in store.holdings()]
 
+    @app.get("/api/cards/due")
+    def cards_due(store: Store = Depends(get_store)) -> List[Dict[str, Any]]:
+        """Each card with a due day: when its payment is next due, what you owe
+        on it now, and whether a payment has been recorded since the last due
+        date. Soonest first."""
+        now = today()
+        cash = [h for h in store.holdings() if h.asset_type is AssetType.CASH]
+        balances = portfolio.account_balances(cash, store.account_changes(now))
+        due_list = []
+        for card in cash:
+            if not (card.is_card and card.due_day and card.id is not None):
+                continue
+            due = cards.next_due(card.due_day, now)
+            paid = store.card_payments(card.id, after=cards.previous_due(card.due_day, due), through=now)
+            due_list.append({
+                "card_id": card.id, "name": card.name, "currency": card.currency, "due_day": card.due_day,
+                "next_due": due.isoformat(), "days_left": (due - now).days,
+                "owed_cents": max(-balances.get(card.id, 0), 0),  # in the card's currency
+                "paid_cents": paid, "paid": paid > 0,
+            })
+        return sorted(due_list, key=lambda c: c["next_due"])
+
     @app.post("/api/holdings", status_code=201)
     def add_holding(body: HoldingIn, store: Store = Depends(get_store)) -> Dict[str, Any]:
         try:
@@ -1275,15 +1370,22 @@ def create_app(
                     value = -value  # you typed what you owe
                 # A new cash balance is "as of today": later transactions move it from there.
                 as_of = today() if value is not None and holding.asset_type is AssetType.CASH else None
-                pct, clear = None, []
+                pct, due_day, clear = None, None, []
                 if body.cashback_pct is not None:
                     if not holding.is_card:
                         raise ValueError("only a credit card has cash back")
                     pct = _cashback_pct(body.cashback_pct)
                     if pct is None:
                         clear.append("cashback_pct")
+                if body.due_day is not None:
+                    if not holding.is_card:
+                        raise ValueError("only a credit card has a payment due day")
+                    if body.due_day:
+                        due_day = body.due_day
+                    else:
+                        clear.append("due_day")
                 store.update_holding(holding_id, manual_value_cents=value, name=name, balance_as_of=as_of,
-                                     cashback_pct=pct, clear=clear)
+                                     cashback_pct=pct, due_day=due_day, clear=clear)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from None
         return _holding_json(store.get_holding(holding_id))
@@ -1801,6 +1903,15 @@ def serve(db_path: Union[str, Path], *, port: int = 8000, open_browser: bool = F
 # ------------------------------------------------------------------ helpers
 
 
+def _dismissed_subscriptions(store: Store) -> List[str]:
+    """Descriptions (as subscriptions.key gives them) you said aren't subscriptions."""
+    try:
+        names = json.loads(store.get_setting("subscriptions_dismissed", "[]"))
+    except ValueError:
+        return []
+    return [n for n in names if isinstance(n, str)]
+
+
 def _backup_url(store: Store) -> str:
     """The backup Ollama's address: this computer's until you change it ('' = no backup)."""
     saved = store.saved_setting("ai_backup_url")
@@ -1938,7 +2049,8 @@ def _build_holding(body: HoldingIn, today: date) -> Holding:
                    balance_as_of=today if cash else None,
                    currency=check_currency(body.currency or HOME_CURRENCY) if cash else HOME_CURRENCY,
                    is_card=body.is_card,
-                   cashback_pct=_cashback_pct(body.cashback_pct or "") if body.is_card else None)
+                   cashback_pct=_cashback_pct(body.cashback_pct or "") if body.is_card else None,
+                   due_day=body.due_day)
 
 
 def _tx_json(tx: Transaction) -> Dict[str, Any]:
@@ -1986,6 +2098,7 @@ def _holding_json(h: Holding) -> Dict[str, Any]:
         "currency": h.currency,
         "is_card": h.is_card,
         "cashback_pct": h.cashback_pct,
+        "due_day": h.due_day,
     }
 
 

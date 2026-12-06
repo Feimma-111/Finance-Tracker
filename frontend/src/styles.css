@@ -286,6 +286,8 @@ a:hover { opacity: 0.8; }
 .field { display: grid; gap: 6px; }
 .field > span { font-size: 13px; color: var(--text-muted); font-weight: 500; }
 .field-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+/* Side by side, each field keeps its label and box at the top even when the other is taller (a hint, math keys). */
+.field-row > .field { align-content: start; }
 .form { display: grid; gap: 14px; }
 
 /* Filled fields, no outline; a soft blue ring when focused. */
@@ -1027,3 +1029,82 @@ select:focus { box-shadow: inset 0 0 0 2px var(--accent); }
 .setting-subhead { margin: 6px 0 0; font-size: 15px; font-weight: 500; }
 .one-off { margin: 0; }
 .one-off-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+
+/* ==================================================================== quick add, math, undo, filters,
+   card due dates, subscriptions, and the copy shown while the Mac sleeps */
+
+/* "Add again": what you add often, at the top of the add form. */
+.quick-adds { display: grid; gap: 6px; }
+.quick-adds-label { font-size: 13px; font-weight: 500; color: var(--text-muted); }
+.chip.quick-add {
+  display: inline-flex; align-items: baseline; gap: 6px;
+  background: var(--accent-tint); box-shadow: none; color: var(--on-selected);
+}
+.chip.quick-add:hover { background: var(--selected); }
+.chip.quick-add .num { font-size: 12px; opacity: 0.75; }
+
+/* Math in an amount box: its label matches the others, keys show while it has focus. */
+.amount-field > label { font-size: 13px; color: var(--text-muted); font-weight: 500; }
+.math-keys { display: flex; gap: 6px; }
+.math-keys button {
+  flex: 1; min-width: 0; min-height: 32px; border: none; border-radius: 8px; cursor: pointer;
+  background: var(--fill); color: var(--text-primary); font-size: 16px; font-weight: 600;
+}
+.math-keys button:hover { background: var(--fill-strong); }
+.math-result { font-weight: 600; color: var(--text-secondary); }
+.math-result.math-bad { color: var(--negative); font-weight: 400; }
+
+/* "Deleted “Boba” · Undo": a snackbar like the update notice, a little higher so both fit. */
+.toast {
+  position: fixed; left: 50%; transform: translateX(-50%); z-index: 45;
+  bottom: calc(20px + env(safe-area-inset-bottom, 0px));
+  display: flex; align-items: center; gap: 14px; max-width: calc(100vw - 32px);
+  padding: 10px 10px 10px 18px; border-radius: 12px; font-size: 14px;
+  background: var(--text-primary); color: var(--surface-1); box-shadow: var(--fab-shadow);
+}
+.toast > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.toast-action { color: var(--series-1-muted); font-weight: 700; flex: none; }
+.toast-close {
+  border: none; background: none; color: inherit; opacity: 0.6; font-size: 20px; line-height: 1;
+  padding: 0 4px; cursor: pointer; flex: none;
+}
+@media (max-width: 560px) {
+  .toast { bottom: calc(76px + env(safe-area-inset-bottom, 0px)); }
+}
+
+/* Filters under the search box; a chosen one is tinted so it's clear the list is narrowed. */
+.filters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+/* min-width: 0 lets a select shrink below its longest option, so two fit side by side on a phone. */
+.filters select { width: auto; min-width: 0; flex: 1 1 150px; max-width: 220px; font-size: 14px; }
+.filters select.active { background: var(--accent-tint); color: var(--on-selected); }
+@media (max-width: 560px) {
+  .filters select { max-width: none; flex-basis: calc(50% - 5px); }
+}
+
+/* Card payments: the reminder, and their rows in Upcoming. */
+.due-list { list-style: none; margin: 0 0 4px; padding: 0; display: grid; gap: 4px; }
+.due-list li {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 12px;
+  padding: 10px 4px; border-bottom: 0.5px solid var(--grid);
+}
+.due-list li:last-child { border-bottom: none; }
+.due-amount { display: grid; justify-items: end; font-weight: 600; }
+.due-amount .subtle { font-size: 12px; font-weight: 400; }
+.due-urgent { color: var(--negative); font-weight: 500; }
+.upcoming li:has(> .btn) { grid-template-columns: auto minmax(0, 1fr) auto auto; }
+
+/* "Looks like a subscription", above Recurring. */
+.subscriptions { margin-bottom: 22px; padding-bottom: 18px; border-bottom: 0.5px solid var(--grid); }
+.subscription-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.subscription-list li {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 4px 12px; padding: 8px 0;
+}
+.subscription-list .tx-sub { white-space: normal; }
+.subscription-actions { grid-column: 2; display: flex; align-items: center; gap: 14px; }
+
+/* The Mac is asleep: what's shown is the copy from last time. */
+.offline-banner {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  margin: 16px 0 0; padding: 10px 14px; border-radius: 10px; font-size: 14px;
+  background: var(--fill-strong); color: var(--text-primary);
+}

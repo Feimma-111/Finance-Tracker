@@ -1,8 +1,12 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { api, type AssetType, type Frequency, type Kind, type Quote } from "../api";
-import { ASSET_TYPES, currencySymbol, dateLabel, FREQUENCIES, frequencyText, moneyIn, todayIso } from "../format";
+import { api, type AssetType, type FrequentEntry, type Frequency, type Kind, type Quote } from "../api";
+import { resolveAmount } from "../amountMath";
+import {
+  ASSET_TYPES, currencyDecimals, currencySymbol, dateLabel, FREQUENCIES, frequencyText, moneyIn, todayIso,
+} from "../format";
 import { useAsync } from "../hooks";
 import { AccountField, accountLabel, lastAccount, rememberAccount, useCashAccounts } from "./AccountField";
+import { AmountField } from "./AmountField";
 import { DateInput } from "./DateInput";
 
 const CURRENCY_CHOICES: [string, string][] = [
@@ -107,14 +111,27 @@ function EntryForm({ kind, onSaved, version, start }: { kind: Kind; onSaved: () 
   // The amount is typed in the account's currency.
   const currency = accounts.find((a) => a.id === accountId)?.currency ?? "USD";
 
+  // What you add often: one tap fills the whole form in, ready to save (or adjust first).
+  const frequent = useAsync(() => api.frequent(kind), [kind, version]);
+  function fillFrom(entry: FrequentEntry) {
+    setDescription(entry.description);
+    setAmount((entry.paid_cents / 100).toFixed(currencyDecimals(entry.currency)));
+    setCategory(entry.category);
+    setPicked(true); // it's what you used last time; don't swap in a guess
+    setSuggested(null);
+    if (entry.account_id === null || accounts.some((a) => a.id === entry.account_id)) setAccountChoice(entry.account_id);
+    setMessage(null);
+  }
+
   async function submit(event: FormEvent) {
     event.preventDefault();
     setBusy(true);
     setMessage(null);
     try {
+      const amountToSave = resolveAmount(amount, currencyDecimals(currency)); // "18.40+15%" -> "21.16"
       if (repeat) {
         const rule = await api.addRecurring({
-          kind, description, amount, category, frequency: repeat, start_on: date, account_id: accountId,
+          kind, description, amount: amountToSave, category, frequency: repeat, start_on: date, account_id: accountId,
         });
         const added = rule.created ? `Added ${rule.created} so far. ` : "";
         setMessage({
@@ -124,7 +141,9 @@ function EntryForm({ kind, onSaved, version, start }: { kind: Kind; onSaved: () 
         setRepeat("");
         setDate(todayIso());
       } else {
-        const saved = await api.addTransaction({ kind, description, amount, category, occurred_on: date, account_id: accountId });
+        const saved = await api.addTransaction({
+          kind, description, amount: amountToSave, category, occurred_on: date, account_id: accountId,
+        });
         setMessage({ text: `Saved ${moneyIn(saved.paid_cents, saved.currency)} for ${saved.description}.`, error: false });
       }
       setDescription("");
@@ -143,6 +162,20 @@ function EntryForm({ kind, onSaved, version, start }: { kind: Kind; onSaved: () 
 
   return (
     <form className="form" onSubmit={submit}>
+      {!description && !!frequent.data?.length && (
+        <div className="quick-adds">
+          <span className="quick-adds-label">Add again</span>
+          <div className="chips">
+            {frequent.data.map((entry) => (
+              <button key={entry.description} type="button" className="chip quick-add" onClick={() => fillFrom(entry)}
+                title={`${entry.category} · added ${entry.uses} times lately`}>
+                {entry.description}
+                <span className="num">{moneyIn(entry.paid_cents, entry.currency)}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
       <label className="field">
         <span>Description</span>
         <input
@@ -154,13 +187,7 @@ function EntryForm({ kind, onSaved, version, start }: { kind: Kind; onSaved: () 
         />
       </label>
       <div className="field-row">
-        <label className="field">
-          <span>Amount</span>
-          <div className="money-input">
-            <i>{currencySymbol(currency)}</i>
-            <input type="text" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0.00" required />
-          </div>
-        </label>
+        <AmountField value={amount} onChange={setAmount} currency={currency} required />
         <label className="field">
           <span>{repeat ? "First date" : "Date"}</span>
           <DateInput value={date} max={repeat ? oneYearFromToday() : todayIso()} onChange={setDate} />
@@ -261,8 +288,9 @@ function TransferForm({ onSaved, version }: { onSaved: () => void; version: numb
     setMessage(null);
     try {
       const saved = await api.addTransfer({
-        from_account_id: source.id, to_account_id: target.id, amount,
-        received: converting && received.trim() ? received : undefined, occurred_on: date, note,
+        from_account_id: source.id, to_account_id: target.id, amount: resolveAmount(amount, currencyDecimals(source.currency)),
+        received: converting && received.trim() ? resolveAmount(received, currencyDecimals(target.currency)) : undefined,
+        occurred_on: date, note,
       });
       setMessage({
         text: `Moved ${moneyIn(saved.from_cents, saved.from_currency)} to ${saved.to_name}` +
@@ -295,13 +323,7 @@ function TransferForm({ onSaved, version }: { onSaved: () => void; version: numb
         <label className="field"><span>To</span>{pick(target.id, setTo)}</label>
       </div>
       <div className="field-row">
-        <label className="field">
-          <span>Amount sent</span>
-          <div className="money-input">
-            <i>{currencySymbol(source.currency)}</i>
-            <input type="text" inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="0.00" required />
-          </div>
-        </label>
+        <AmountField label="Amount sent" value={amount} onChange={setAmount} currency={source.currency} required />
         {converting ? (
           <label className="field">
             <span>Amount received</span>
@@ -358,6 +380,7 @@ export function HoldingForm({ onSaved }: { onSaved: () => void }) {
   const [value, setValue] = useState("");
   const [currency, setCurrency] = useState("USD");
   const [cashback, setCashback] = useState("");
+  const [dueDay, setDueDay] = useState("");
   const [boughtOn, setBoughtOn] = useState("");
   const [avgPrice, setAvgPrice] = useState("");
   const [quote, setQuote] = useState<{ quote?: Quote; error?: string; symbol: string } | null>(null);
@@ -395,7 +418,9 @@ export function HoldingForm({ onSaved }: { onSaved: () => void }) {
         currency: type === "cash" ? currency : undefined,
         bought_on: priced && boughtOn ? boughtOn : undefined,
         avg_price: priced && avgPrice.trim() ? avgPrice : undefined,
-        ...(card ? { is_card: true, cashback_pct: cashback.trim() || undefined } : {}),
+        ...(card ? {
+          is_card: true, cashback_pct: cashback.trim() || undefined, due_day: dueDay.trim() ? Number(dueDay) : undefined,
+        } : {}),
       });
       setMessage({ text: `Added ${saved.name}.`, error: false });
       setName("");
@@ -403,6 +428,7 @@ export function HoldingForm({ onSaved }: { onSaved: () => void }) {
       setQuantity("");
       setValue("");
       setCashback("");
+      setDueDay("");
       setBoughtOn("");
       setAvgPrice("");
       setQuote(null);
@@ -520,13 +546,16 @@ export function HoldingForm({ onSaved }: { onSaved: () => void }) {
         </p>
       )}
       {card && (
-        <label className="field">
-          <span>Cash back on every purchase</span>
-          <div className="money-input percent-input">
-            <input type="text" inputMode="decimal" value={cashback} onChange={(e) => setCashback(e.target.value)} placeholder="1.5" />
-            <i>%</i>
-          </div>
-        </label>
+        <div className="field-row">
+          <label className="field">
+            <span>Cash back on every purchase</span>
+            <div className="money-input percent-input">
+              <input type="text" inputMode="decimal" value={cashback} onChange={(e) => setCashback(e.target.value)} placeholder="1.5" />
+              <i>%</i>
+            </div>
+          </label>
+          <DueDayField value={dueDay} onChange={setDueDay} />
+        </div>
       )}
       {card && (
         <p className="hint" style={{ margin: 0 }}>
@@ -542,5 +571,17 @@ export function HoldingForm({ onSaved }: { onSaved: () => void }) {
         {message && <span className={`message ${message.error ? "error" : "success"}`}>{message.text}</span>}
       </div>
     </form>
+  );
+}
+
+/** A card's payment due day of the month, for the reminder. Blank = no reminder. */
+export function DueDayField({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  return (
+    <label className="field">
+      <span>Payment due on day</span>
+      <input type="number" inputMode="numeric" min={1} max={31} value={value} placeholder="e.g. 12"
+        onChange={(e) => onChange(e.target.value)} />
+      <span className="hint">You get a reminder when it's close. 31 means the month's last day.</span>
+    </label>
   );
 }

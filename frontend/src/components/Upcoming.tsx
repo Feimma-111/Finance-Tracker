@@ -1,8 +1,9 @@
 import { useState, type FormEvent } from "react";
-import { api, type Paycheck } from "../api";
+import { api, type CardDue, type Paycheck } from "../api";
 import { currencySymbol, dateShort, FREQUENCIES, moneyIn, todayIso } from "../format";
 import { pressRow, useAsync } from "../hooks";
 import { CategoryIcon } from "../icons";
+import { CardDueRow, cardsDueSoon, PayDueSheet } from "./CardDue";
 import { DateInput } from "./DateInput";
 import { oneYearFromToday, TransactionForm } from "./forms";
 import { Sheet } from "./Sheet";
@@ -32,16 +33,21 @@ const typedCents = (text: string) => {
   return text.trim() && Number.isFinite(value) && value > 0 ? Math.round(value * 100) : null;
 };
 
-/** Your next paycheck (if you've added it), then recurring bills and paychecks due in the next 30 days
-    (Rocket Money's "Upcoming"). */
+/** Your next paycheck (if you've added it), then recurring bills, paychecks and card payments due in
+    the next 30 days (Rocket Money's "Upcoming"). */
 export function Upcoming({ version, onChanged }: { version: number; onChanged: () => void }) {
   const rules = useAsync(api.recurring, [version]);
   const pay = useAsync(api.paycheck, [version]);
   const [editing, setEditing] = useState(false);
   const [recording, setRecording] = useState(false);
-  const due = (rules.data ?? [])
-    .filter((r) => r.active && daysUntil(r.next_due) <= WINDOW_DAYS)
-    .sort((a, b) => a.next_due.localeCompare(b.next_due));
+  const cards = useAsync(api.cardsDue, [version]);
+  const [paying, setPaying] = useState<CardDue | null>(null);
+  const bills = (rules.data ?? []).filter((r) => r.active && daysUntil(r.next_due) <= WINDOW_DAYS);
+  // Bills and card payments together, soonest first.
+  const due = [
+    ...bills.map((rule) => ({ day: rule.next_due, rule, card: null })),
+    ...cardsDueSoon(cards.data).map((card) => ({ day: card.next_due, rule: null, card })),
+  ].sort((a, b) => a.day.localeCompare(b.day));
   const paycheck = pay.data ?? null;
 
   return (
@@ -51,7 +57,9 @@ export function Upcoming({ version, onChanged }: { version: number; onChanged: (
           {paycheck && (
             <PaycheckRow paycheck={paycheck} onEdit={() => setEditing(true)} onRecord={() => setRecording(true)} />
           )}
-          {due.map((rule) => (
+          {due.map(({ rule, card }) => card ? (
+            <CardDueRow key={`card-${card.card_id}`} card={card} onPay={() => setPaying(card)} />
+          ) : rule && (
             <li key={rule.id}>
               <CategoryIcon category={rule.category} hint={rule.description} size={34} />
               <div className="tx-main">
@@ -84,6 +92,17 @@ export function Upcoming({ version, onChanged }: { version: number; onChanged: (
       )}
       {pay.error && <p className="message error" style={{ margin: "8px 0 0" }}>{pay.error}</p>}
 
+      {paying && (
+        <PayDueSheet
+          card={paying}
+          version={version}
+          onClose={() => setPaying(null)}
+          onSaved={() => {
+            setPaying(null);
+            onChanged();
+          }}
+        />
+      )}
       {editing && (
         <PaycheckSheet
           current={paycheck}

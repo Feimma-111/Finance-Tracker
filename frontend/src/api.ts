@@ -279,6 +279,45 @@ export interface Holding {
   currency: string; // cash: the balance's currency
   is_card: boolean; // a credit card: a cash account whose balance is what you owe (negative)
   cashback_pct: number | null; // a card's cash back on every purchase, e.g. 1.5
+  due_day: number | null; // a card's payment due day of the month (31 = the month's last day)
+}
+
+/** A card's next payment: when it's due, what's owed now (in the card's currency), and whether a
+    payment has been recorded since the last due date. */
+export interface CardDue {
+  card_id: number;
+  name: string;
+  currency: string;
+  due_day: number;
+  next_due: string; // YYYY-MM-DD
+  days_left: number;
+  owed_cents: number;
+  paid_cents: number;
+  paid: boolean;
+}
+
+/** Something you add often: one tap fills the add form with it. */
+export interface FrequentEntry {
+  description: string;
+  category: string;
+  account_id: number | null;
+  paid_cents: number; // the usual amount, in ``currency``
+  currency: string;
+  uses: number;
+}
+
+/** A run of charges that looks like a subscription but isn't a recurring rule yet. */
+export interface Subscription {
+  description: string;
+  category: string;
+  frequency: Frequency;
+  paid_cents: number; // the latest charge, in ``currency``
+  currency: string;
+  amount_cents: number; // the same in US cents
+  count: number;
+  last_on: string;
+  next_on: string;
+  latest_id: number; // a rule made from this charge continues from it
 }
 
 /** A card's cash back, in the card's currency. "Earned" is estimated from the
@@ -399,6 +438,7 @@ export interface NewHolding {
   currency?: string; // cash accounts
   is_card?: boolean; // a credit card (asset_type "cash"): value is what you owe
   cashback_pct?: string; // a card's cash back on every purchase, e.g. "1.5"
+  due_day?: number; // a card's payment due day of the month
 }
 
 export type Period = "1W" | "1M" | "3M" | "YTD" | "1Y" | "ALL";
@@ -452,6 +492,12 @@ export interface HoldingsReview {
   facts: string;
 }
 
+/** A deleted transaction, as the server returned it, for undo. */
+export interface DeletedTransaction extends Transaction {
+  original_cents: number | null;
+  cashback_card_id: number | null;
+}
+
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) {
     super(message);
@@ -460,12 +506,46 @@ export class ApiError extends Error {
 
 export const LOCKED_EVENT = "finance-tracker:locked";
 
+/* Works while the Mac sleeps: the service worker (public/sw.js) keeps a copy
+   of what you last saw. When the Mac doesn't answer, it hands that copy back
+   with an X-Offline-Copy header, and the app shows a banner instead of errors.
+   OFFLINE_EVENT carries when the copy was saved, or null once the Mac answers. */
+export const OFFLINE_EVENT = "finance-tracker:offline";
+export const API_CACHE = "finance-api-v1";
+let offlineSince: string | null = null;
+
+function noteConnection(response: Response) {
+  if (response.headers.get("X-Mac-Away")) return; // the service worker's stand-in answer: no news either way
+  const copy = response.headers.get("X-Offline-Copy") ? response.headers.get("X-Saved-At") ?? "" : null;
+  if (copy === offlineSince) return;
+  offlineSince = copy;
+  window.dispatchEvent(new CustomEvent(OFFLINE_EVENT, { detail: copy }));
+}
+
+/** When the copy on screen was saved, or null while the Mac answers. */
+export const offlineCopy = () => offlineSince;
+
+/** "Try again": have the service worker ask the Mac first again, instead of going straight to the copy. */
+export function retryConnection() {
+  navigator.serviceWorker?.controller?.postMessage("retry");
+}
+
+/** Forget the saved copy (on lock or sign-out), so nobody sees it without the passcode. */
+export function forgetSavedCopy() {
+  if ("caches" in window) caches.delete(API_CACHE).catch(() => {});
+}
+
 export interface AuthStatus {
   passcode_set: boolean;
   signed_in: boolean;
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const writing = (init?.method ?? "GET") !== "GET";
+  if (writing && offlineSince !== null) {
+    // Showing the saved copy: the Mac isn't answering, so a change would hang, then fail.
+    throw new Error("Your Mac is asleep or offline, so changes can't be saved right now. Try again once it's back.");
+  }
   let response: Response;
   try {
     response = await fetch(path, {
@@ -473,10 +553,12 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       headers: { "Content-Type": "application/json", ...init?.headers },
     });
   } catch {
-    throw new Error("Can't reach the server. Is `python main.py --web` running?");
+    throw new Error("Can't reach your Mac. It may be asleep, or the app isn't running on it.");
   }
+  noteConnection(response);
   if (response.status === 401 && !path.startsWith("/api/auth/")) {
     // Signed out (session expired, or locked from another tab): show the lock screen.
+    forgetSavedCopy();
     window.dispatchEvent(new Event(LOCKED_EVENT));
   }
   if (!response.ok) {
@@ -565,7 +647,15 @@ export const api = {
   getTransaction: (id: number) => request<Transaction & { matching: number }>(`/api/transactions/${id}`),
   updateTransaction: (id: number, body: Partial<NewTransaction> & { apply_category_to_matching?: boolean }) =>
     request<Transaction & { also_updated: number }>(`/api/transactions/${id}`, json("PATCH", body)),
-  deleteTransaction: (id: number) => request<void>(`/api/transactions/${id}`, { method: "DELETE" }),
+  /** Returns everything about it, so restoreTransaction can put it back (undo). */
+  deleteTransaction: (id: number) =>
+    request<{ deleted: DeletedTransaction }>(`/api/transactions/${id}`, { method: "DELETE" }),
+  restoreTransaction: (deleted: DeletedTransaction) =>
+    request<Transaction>("/api/transactions/restore", json("POST", deleted)),
+  frequent: (kind: Kind) => request<FrequentEntry[]>(`/api/transactions/frequent${query({ kind })}`),
+  subscriptions: () => request<Subscription[]>("/api/subscriptions"),
+  dismissSubscription: (description: string) =>
+    request<void>("/api/subscriptions/dismiss", json("POST", { description })),
   makeRecurring: (id: number, frequency: Frequency, fillMissing: boolean) =>
     request<RecurringRule & { linked: number; created: number }>(
       `/api/transactions/${id}/recurring`, json("POST", { frequency, fill_missing: fillMissing })),
@@ -590,10 +680,11 @@ export const api = {
     id: number,
     body: {
       quantity?: number; value?: string; name?: string; symbol?: string; bought_on?: string; avg_price?: string;
-      cashback_pct?: string;
+      cashback_pct?: string; due_day?: number; // 0 clears the due day
     },
   ) =>
     request<Holding>(`/api/holdings/${id}`, json("PATCH", body)),
+  cardsDue: () => request<CardDue[]>("/api/cards/due"),
   /** Cash back you cashed out from a card, into an account (or the card itself: a statement credit). */
   cashOut: (cardId: number, body: { amount: string; occurred_on: string; account_id: number | null }) =>
     request<{ transaction: Transaction; cashback: Cashback }>(`/api/holdings/${cardId}/cashouts`, json("POST", body)),
