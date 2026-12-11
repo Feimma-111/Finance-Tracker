@@ -70,7 +70,10 @@ PUT    /api/paycheck                 set it: pay day, hours worked, amount (blan
 DELETE /api/paycheck                 clear it
 GET    /api/transfers                moves between your own accounts
 POST   /api/transfers                record one (converts currencies at that day's rate if needed)
+GET    /api/transfers/{id}           one transfer
+PATCH  /api/transfers/{id}           fix its amount, date or note
 DELETE /api/transfers/{id}           remove one
+POST   /api/holdings/{id}/payoff     pay a card off in full today, from a bank account
 GET    /api/fx?currency=             today's exchange rate (units per US dollar)
 GET    /api/recurring                recurring rules (rent, subscriptions...)
 POST   /api/recurring                create one (past occurrences are filled in)
@@ -389,6 +392,19 @@ class CapIn(BaseModel):
 class CapsIn(BaseModel):
     caps: List[CapIn] = Field(max_length=100)
     currency: str = Field("USD", max_length=3, description="the caps' currency (the display currency)")
+
+
+class TransferUpdate(BaseModel):
+    """Only the fields you send are changed."""
+
+    amount: Optional[str] = Field(None, description="what left the first account, in its currency")
+    received: Optional[str] = Field(None, description="what arrived, between currencies; blank = that day's rate")
+    occurred_on: Optional[str] = None
+    note: Optional[str] = Field(None, max_length=200)
+
+
+class PayoffIn(BaseModel):
+    from_account_id: int = Field(description="the bank account the payment comes from")
 
 
 class TransferIn(BaseModel):
@@ -1302,6 +1318,7 @@ def create_app(
             paid = store.card_payments(card.id, after=cards.previous_due(card.due_day, due), through=now)
             due_list.append({
                 "card_id": card.id, "name": card.name, "currency": card.currency, "due_day": card.due_day,
+                "balance_as_of": card.balance_as_of.isoformat() if card.balance_as_of else None,
                 "next_due": due.isoformat(), "days_left": (due - now).days,
                 "owed_cents": max(-balances.get(card.id, 0), 0),  # in the card's currency
                 "paid_cents": paid, "paid": paid > 0,
@@ -1448,6 +1465,33 @@ def create_app(
         tx_id = store.add_transaction(tx)
         return {"transaction": _tx_json(store.get_transaction(tx_id)),
                 "cashback": _cashback_json(cards.card_cashback(store, card, today()), store)}
+
+    @app.post("/api/holdings/{card_id}/payoff", status_code=201)
+    def pay_off_card(card_id: int, body: PayoffIn, store: Store = Depends(get_store)) -> Dict[str, Any]:
+        """Pay a card off in full, today: a transfer from your bank for exactly
+        what it owes right now (worked out here, so it can't be out of date)."""
+        card = store.get_holding(card_id)
+        if card is None or not card.is_card:
+            raise HTTPException(404, f"no credit card with id {card_id}")
+        bank = store.get_holding(_account_or_400(store, body.from_account_id))
+        if bank.is_card:
+            raise HTTPException(400, "pay a card from a bank account, not another card")
+        now = today()
+        cash = [h for h in store.holdings() if h.asset_type is AssetType.CASH]
+        owed = -portfolio.account_balances(cash, store.account_changes(now)).get(card.id, 0)
+        if owed <= 0:
+            raise HTTPException(409, f"Nothing is owed on {card.name}.")
+        if bank.currency == card.currency:
+            sent = owed
+        else:  # what the bank sends for the card's amount, at today's rate
+            service = price_service(store)
+            try:
+                usd = to_home_cents(owed, service.fx_rate(card.currency, now))
+                sent = round(usd * service.fx_rate(bank.currency, now))
+            except PriceUnavailable:
+                raise HTTPException(503, "Couldn't get the exchange rate. Use Pay card and type the amount.") from None
+        transfer_id = store.add_transfer(Transfer(now, bank.id, card.id, sent, owed, "Card payment (paid in full)"))
+        return transfer_json(store, transfer_id)
 
     @app.delete("/api/holdings/{holding_id}", status_code=204)
     def remove_holding(holding_id: int, store: Store = Depends(get_store)) -> Response:
@@ -1677,23 +1721,57 @@ def create_app(
         try:
             occurred_on = parse_date(body.occurred_on or "", today=today())
             sent = parse_money(body.amount)
-            if body.received and body.received.strip():
-                received = parse_money(body.received)
-            elif source.currency == target.currency:
-                received = sent
-            else:  # e.g. USD -> NT$ at that day's rate; your bank's rate may differ, so it can be typed
-                service = price_service(store)
-                try:
-                    usd = to_home_cents(sent, service.fx_rate(source.currency, occurred_on))
-                    received = round(usd * service.fx_rate(target.currency, occurred_on))
-                except PriceUnavailable:
-                    raise HTTPException(503, "Couldn't get the exchange rate. Enter the amount received.") from None
+            received = arrived(store, source, target, sent, body.received, occurred_on)
             transfer = Transfer(occurred_on, source.id, target.id, sent, received, body.note)
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from None
         transfer_id = store.add_transfer(transfer)
-        names = {h.id: h for h in store.holdings()}
-        return _transfer_json(next(t for t in store.transfers() if t.id == transfer_id), names)
+        return transfer_json(store, transfer_id)
+
+    def arrived(store: Store, source: Holding, target: Holding, sent: int, received: Optional[str], day: date) -> int:
+        """What reached the second account: as typed, the same amount, or converted at that day's rate."""
+        if received and received.strip():
+            return parse_money(received)
+        if source.currency == target.currency:
+            return sent
+        # e.g. USD -> NT$ at that day's rate; your bank's rate may differ, so it can be typed
+        service = price_service(store)
+        try:
+            usd = to_home_cents(sent, service.fx_rate(source.currency, day))
+            return round(usd * service.fx_rate(target.currency, day))
+        except PriceUnavailable:
+            raise HTTPException(503, "Couldn't get the exchange rate. Enter the amount received.") from None
+
+    def transfer_json(store: Store, transfer_id: int) -> Dict[str, Any]:
+        transfer = store.get_transfer(transfer_id)
+        if transfer is None:
+            raise HTTPException(404, f"no transfer with id {transfer_id}")
+        return _transfer_json(transfer, {h.id: h for h in store.holdings()})
+
+    @app.get("/api/transfers/{transfer_id}")
+    def get_transfer(transfer_id: int, store: Store = Depends(get_store)) -> Dict[str, Any]:
+        return transfer_json(store, transfer_id)
+
+    @app.patch("/api/transfers/{transfer_id}")
+    def update_transfer(transfer_id: int, body: TransferUpdate, store: Store = Depends(get_store)) -> Dict[str, Any]:
+        """Fix a transfer (a card payment, say): its amount, date or note."""
+        current = store.get_transfer(transfer_id)
+        if current is None:
+            raise HTTPException(404, f"no transfer with id {transfer_id}")
+        source, target = store.get_holding(current.from_account_id), store.get_holding(current.to_account_id)
+        try:
+            day = parse_date(body.occurred_on, today=today()) if body.occurred_on else current.occurred_on
+            sent = parse_money(body.amount) if body.amount is not None else current.from_cents
+            if body.amount is not None or body.received is not None:
+                received = arrived(store, source, target, sent, body.received, day)
+            else:
+                received = current.to_cents
+            updated = Transfer(day, current.from_account_id, current.to_account_id, sent, received,
+                               body.note if body.note is not None else current.note, transfer_id)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+        store.update_transfer(updated)
+        return transfer_json(store, transfer_id)
 
     @app.delete("/api/transfers/{transfer_id}", status_code=204)
     def delete_transfer(transfer_id: int, store: Store = Depends(get_store)) -> Response:

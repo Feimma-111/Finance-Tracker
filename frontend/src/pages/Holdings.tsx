@@ -1,9 +1,9 @@
 import { Fragment, useState, type FormEvent } from "react";
 import {
   api, type AssetType, type Cashback, type Change, type HoldingsReview, type NetWorthLine, type Period, type PortfolioHolding,
-  type Position, type Transaction,
+  type Position, type Transaction, type TransferItem,
 } from "../api";
-import { accountLabel } from "../components/AccountField";
+import { accountLabel, useCashAccounts } from "../components/AccountField";
 import { AiStatusLine, isOnline } from "../components/AiParts";
 import { AllocationDonut, NetWorthChart } from "../components/charts";
 import { HoldingForm, DueDayField } from "../components/forms";
@@ -15,7 +15,8 @@ import { pressRow, useAsync, useNarrow } from "../hooks";
 import { AssetIcon } from "../icons";
 import { DateInput } from "../components/DateInput";
 import { EditTransactionSheet } from "../components/TransactionList";
-import { PayCardSheet } from "../components/PayCardSheet";
+import { payingBanks, payOffInFull, PayCardSheet } from "../components/PayCardSheet";
+import { TransferSheet } from "../components/TransferSheet";
 
 export function Holdings({ version, onChanged }: { version: number; onChanged: () => void }) {
   const worth = useAsync(api.netWorth, [version]);
@@ -593,8 +594,11 @@ function Purchases({ lots, onEdit, onAdd }: { lots: NetWorthLine[]; onEdit: (lin
 function Activity({ line, onEdit, onChanged, version }: { line: NetWorthLine; onEdit: () => void; onChanged: () => void; version: number }) {
   const activity = useAsync(() => api.holdingActivity(line.id), [line.id, version]);
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
+  const [editingTransfer, setEditingTransfer] = useState<TransferItem | null>(null);
   const [openError, setOpenError] = useState<string | null>(null);
   const [sheet, setSheet] = useState<"pay" | "cashout" | null>(null);
+  const [paying, setPaying] = useState(false);
+  const accounts = useCashAccounts(version);
   const own = (cents: number) => moneyIn(cents, line.currency);
   const data = activity.data;
   const cash = line.asset_type === "cash";
@@ -603,6 +607,27 @@ function Activity({ line, onEdit, onChanged, version }: { line: NetWorthLine; on
     setOpenError(null);
     api.getTransaction(id).then(setEditingTx, (e: Error) => setOpenError(e.message));
   };
+  const openTransfer = (id: number) => {
+    setOpenError(null);
+    api.getTransfer(id).then(setEditingTransfer, (e: Error) => setOpenError(e.message));
+  };
+  const owed = card ? -(line.balance_cents ?? 0) : 0;
+  const toPay = { id: line.id, name: line.name, currency: line.currency, owed_cents: owed, balance_as_of: line.balance_as_of };
+  const bank = payingBanks(accounts, line.currency)[0];
+  // One tap: everything it owes, today, from your usual bank. The bar at the bottom offers Undo.
+  async function payAll() {
+    if (!bank) return setSheet("pay"); // no bank yet: the sheet explains
+    setPaying(true);
+    setOpenError(null);
+    try {
+      await payOffInFull(toPay, bank);
+      onChanged();
+    } catch (e) {
+      setOpenError((e as Error).message);
+    } finally {
+      setPaying(false);
+    }
+  }
   // Where the balance was entered: after the items that came later, before the ones it already includes.
   const markerAt = data?.balance ? data.items.findIndex((i) => !i.counted) : -1;
   const marker = data?.balance && (
@@ -624,6 +649,12 @@ function Activity({ line, onEdit, onChanged, version }: { line: NetWorthLine; on
       <div className="activity-head">
         <strong>{cash ? "Activity" : line.name}</strong>
         <div className="activity-actions">
+          {card && owed > 0 && (
+            <button type="button" className="btn btn-small btn-primary" onClick={payAll} disabled={paying}
+              title={bank ? `Pay everything it owes today, from ${bank.name}` : undefined}>
+              {paying ? "Paying…" : `Pay off ${moneyIn(owed, line.currency)}`}
+            </button>
+          )}
           {card && <button type="button" className="btn btn-small" onClick={() => setSheet("pay")}>Pay card</button>}
           {card && <button type="button" className="btn btn-small" onClick={() => setSheet("cashout")}>Cash out</button>}
           <button type="button" className="btn btn-small" onClick={onEdit}>Edit {card ? "card" : cash ? "account" : "holding"}</button>
@@ -642,14 +673,15 @@ function Activity({ line, onEdit, onChanged, version }: { line: NetWorthLine; on
       {data && (data.items.length > 0 || data.balance) && (
         <ol className="activity-list">
           {data.items.map((item, index) => {
-            // Transactions open for editing; transfers are edited on the Transactions page.
-            const editable = item.type === "expense" || item.type === "income";
+            // Transactions and transfers (a card payment, say) open for editing.
+            const editable = item.type === "expense" || item.type === "income" || item.type === "transfer";
+            const open = () => (item.type === "transfer" ? openTransfer(item.id) : openTransaction(item.id));
             return (
               <Fragment key={`${item.type}-${item.id}`}>
                 {index === markerAt && marker}
                 <li
                   className={`activity-item ${item.counted ? "" : "settled"} ${editable ? "pressable" : ""}`}
-                  {...(editable ? { ...pressRow(() => openTransaction(item.id)), "aria-label": `Edit ${item.description}` } : {})}
+                  {...(editable ? { ...pressRow(open), "aria-label": `Edit ${item.description}` } : {})}
                 >
                   <span className="activity-date">{item.date ? dateCompact(item.date) : "—"}</span>
                   <span className="activity-main">
@@ -677,13 +709,20 @@ function Activity({ line, onEdit, onChanged, version }: { line: NetWorthLine; on
         </p>
       )}
       {sheet === "pay" && (
-        <PayCardSheet
-          card={{ id: line.id, name: line.name, currency: line.currency, owed_cents: -(line.balance_cents ?? 0) }}
-          version={version} onClose={() => setSheet(null)} onSaved={saved}
-        />
+        <PayCardSheet card={toPay} version={version} onClose={() => setSheet(null)} onSaved={saved} />
       )}
       {sheet === "cashout" && (
         <CashOutSheet card={line} version={version} onClose={() => setSheet(null)} onSaved={saved} />
+      )}
+      {editingTransfer && (
+        <TransferSheet
+          transfer={editingTransfer}
+          onClose={() => setEditingTransfer(null)}
+          onSaved={() => {
+            setEditingTransfer(null);
+            onChanged();
+          }}
+        />
       )}
       {editingTx && (
         <EditTransactionSheet

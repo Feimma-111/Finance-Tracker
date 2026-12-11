@@ -1,11 +1,12 @@
 import { useState } from "react";
-import { api, CSV_EXPORT_URL, type Transaction } from "../api";
+import { api, CSV_EXPORT_URL, type Transaction, type TransferItem } from "../api";
 import { accountLabel, useCashAccounts } from "../components/AccountField";
 import { RecurringList } from "../components/RecurringList";
 import { SubscriptionSuggestions } from "../components/Subscriptions";
 import { TransactionList } from "../components/TransactionList";
+import { TransferSheet } from "../components/TransferSheet";
 import { dateLabel, money, moneyIn, monthLabel } from "../format";
-import { useAsync } from "../hooks";
+import { pressRow, useAsync } from "../hooks";
 import { TabIcons } from "../icons";
 import { transactionMatcher } from "../search";
 
@@ -116,22 +117,12 @@ export function Transactions({ version, onChanged }: { version: number; onChange
   );
 }
 
-/** Moves between your own accounts. They aren't spending, so they live here, not in the list. */
+/** Moves between your own accounts. They aren't spending, so they live here, not in the list.
+    Click one to change or delete it. */
 function TransferList({ version, onChanged }: { version: number; onChanged: () => void }) {
   const list = useAsync(api.transfers, [version]);
-  const [confirming, setConfirming] = useState<number | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [editing, setEditing] = useState<TransferItem | null>(null);
   if (!list.data?.length) return null;
-
-  async function remove(id: number) {
-    try {
-      await api.deleteTransfer(id);
-      setConfirming(null);
-      onChanged();
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  }
 
   return (
     <div style={{ marginTop: 22 }}>
@@ -139,10 +130,10 @@ function TransferList({ version, onChanged }: { version: number; onChanged: () =
         <h2 className="card-title">Transfers</h2>
         <span className="card-subtitle">Between your accounts · not spending</span>
       </div>
-      {error && <p className="message error">{error}</p>}
       <ul className="transfer-list">
         {list.data.slice(0, 20).map((t) => (
-          <li key={t.id}>
+          <li key={t.id} className="pressable" {...pressRow(() => setEditing(t))}
+            aria-label={`Edit transfer from ${t.from_name} to ${t.to_name}`}>
             <div>
               {t.from_name} → {t.to_name}
               <div className="subtle">{dateLabel(t.occurred_on)}{t.note && ` · ${t.note}`}</div>
@@ -151,20 +142,20 @@ function TransferList({ version, onChanged }: { version: number; onChanged: () =
               {moneyIn(t.from_cents, t.from_currency)}
               {t.from_currency !== t.to_currency && <div className="subtle">{moneyIn(t.to_cents, t.to_currency)}</div>}
             </div>
-            {confirming === t.id ? (
-              <span className="row-actions" style={{ flexDirection: "row" }}>
-                <button className="btn btn-small btn-danger" type="button" onClick={() => remove(t.id)}>Delete</button>
-                <button className="btn btn-small" type="button" onClick={() => setConfirming(null)}>Keep</button>
-              </span>
-            ) : (
-              <button className="btn-link danger-link" type="button" onClick={() => setConfirming(t.id)}
-                aria-label={`Delete transfer from ${t.from_name} to ${t.to_name}`}>
-                Delete
-              </button>
-            )}
+            <span className="row-chevron" aria-hidden="true">›</span>
           </li>
         ))}
       </ul>
+      {editing && (
+        <TransferSheet
+          transfer={editing}
+          onClose={() => setEditing(null)}
+          onSaved={() => {
+            setEditing(null);
+            onChanged();
+          }}
+        />
+      )}
     </div>
   );
 }

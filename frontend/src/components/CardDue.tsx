@@ -16,7 +16,9 @@ const SNOOZE_KEY = "finance-tracker:card-due-snoozed"; // this visit only: "Late
 
 const unpaid = (c: CardDue) => !c.paid && c.owed_cents > 0;
 const snoozeKey = (c: CardDue) => `${c.card_id}:${c.next_due}`;
-const payable = (c: CardDue) => ({ id: c.card_id, name: c.name, currency: c.currency, owed_cents: c.owed_cents });
+const payable = (c: CardDue) => ({
+  id: c.card_id, name: c.name, currency: c.currency, owed_cents: c.owed_cents, balance_as_of: c.balance_as_of,
+});
 
 export function dueWhen(days: number): string {
   return days <= 0 ? "today" : days === 1 ? "tomorrow" : `in ${days} days`;

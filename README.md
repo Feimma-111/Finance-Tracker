@@ -190,8 +190,14 @@ what moved it.
     day of the month its payment is due (for the reminder).
   - A purchase you add with the card counts as spending that day and raises
     what you owe.
-  - **Pay card** records a payment from your bank. It's a transfer, not more
-    spending.
+  - **Pay off** pays everything the card owes, today, from your usual bank, in
+    one tap (with Undo). **Pay card** records any other amount or date. Either
+    way it's a transfer from your bank, not more spending.
+  - Tap a payment in the card's activity (or under Transfers) to change its
+    amount, date, or note, or to delete it.
+  - A payment dated **before** the day you last set what the card owes doesn't
+    lower what it owes: the card takes it as already in that number, while
+    your bank still loses it. Pay card warns you when the date would do this.
   - The card's panel estimates the cash back you've earned since you last
     cashed out, this month, and this year.
   - **Cash out** records what you actually got, into a bank account or as a
@@ -621,13 +627,14 @@ also serves interactive docs at **http://127.0.0.1:8000/docs**.
 | PATCH / DELETE | `/api/holdings/{id}` | edit / remove |
 | GET | `/api/holdings/{id}/activity` | what moved an account; an investment's purchase; a card's cash back |
 | POST | `/api/holdings/{id}/cashouts` | record cash back cashed out from a card |
+| POST | `/api/holdings/{id}/payoff` | pay a card off in full today, from a bank account |
 | GET | `/api/cards/due` | each card's next due date, what's owed, and whether it's been paid |
 | GET | `/api/quotes/{symbol}` | live price (used to check tickers) |
 | GET | `/api/net-worth` | value everything; liquid and card totals; records today's snapshot |
 | GET | `/api/net-worth/history` | daily snapshots |
 | GET | `/api/portfolio?period=` | investment gains and the chart |
 | GET / POST | `/api/transfers` | moves between your accounts / record one |
-| DELETE | `/api/transfers/{id}` | remove one |
+| GET / PATCH / DELETE | `/api/transfers/{id}` | one / fix its amount, date, or note / remove it |
 | GET | `/api/fx?currency=` | today's exchange rate |
 | GET / POST | `/api/recurring` | recurring rules / add one |
 | PATCH / DELETE | `/api/recurring/{id}` | pause, resume, change / stop |

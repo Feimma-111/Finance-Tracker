@@ -289,6 +289,7 @@ export interface CardDue {
   name: string;
   currency: string;
   due_day: number;
+  balance_as_of: string | null; // when what's owed was last entered
   next_due: string; // YYYY-MM-DD
   days_left: number;
   owed_cents: number;
@@ -718,6 +719,12 @@ export const api = {
     from_account_id: number; to_account_id: number; amount: string; received?: string; occurred_on: string; note?: string;
   }) => request<TransferItem>("/api/transfers", json("POST", body)),
   deleteTransfer: (id: number) => request<void>(`/api/transfers/${id}`, { method: "DELETE" }),
+  getTransfer: (id: number) => request<TransferItem>(`/api/transfers/${id}`),
+  updateTransfer: (id: number, body: { amount?: string; received?: string; occurred_on?: string; note?: string }) =>
+    request<TransferItem>(`/api/transfers/${id}`, json("PATCH", body)),
+  /** Pay a card off in full today: a transfer for exactly what it owes now, worked out by the server. */
+  payOff: (cardId: number, fromAccountId: number) =>
+    request<TransferItem>(`/api/holdings/${cardId}/payoff`, json("POST", { from_account_id: fromAccountId })),
   netWorthHistory: () => request<Snapshot[]>("/api/net-worth/history"),
 };
 

@@ -1431,6 +1431,24 @@ class Store:
             if r["from_account_id"] is not None and r["to_account_id"] is not None
         ]
 
+    def get_transfer(self, transfer_id: int) -> Optional[Transfer]:
+        r = self.conn.execute("SELECT * FROM transfers WHERE id = ?", (transfer_id,)).fetchone()
+        if r is None or r["from_account_id"] is None or r["to_account_id"] is None:
+            return None
+        return Transfer(date.fromisoformat(r["occurred_on"]), r["from_account_id"], r["to_account_id"],
+                        r["from_cents"], r["to_cents"], r["note"], r["id"])
+
+    def update_transfer(self, transfer: Transfer) -> bool:
+        """Change a transfer's date, amounts and note. When it was entered stays
+        the same, so it still counts (or not) toward a balance entered that day."""
+        with self.conn:
+            cursor = self.conn.execute(
+                "UPDATE transfers SET occurred_on = ?, from_cents = ?, to_cents = ?, note = ? WHERE id = ?",
+                (transfer.occurred_on.isoformat(), transfer.from_cents, transfer.to_cents, transfer.note.strip(),
+                 transfer.id),
+            )
+        return cursor.rowcount > 0
+
     def delete_transfer(self, transfer_id: int) -> bool:
         with self.conn:
             cursor = self.conn.execute("DELETE FROM transfers WHERE id = ?", (transfer_id,))

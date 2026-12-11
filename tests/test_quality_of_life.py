@@ -195,6 +195,41 @@ class QualityOfLifeApiTests(unittest.TestCase):
         self.assertEqual(made.status_code, 200, made.text)
         self.assertEqual(self.client.get("/api/subscriptions").json(), [])
 
+    def test_pay_a_card_off_in_full(self):
+        card = self.add_holding("Freedom", "320", is_card=True)
+        self.add("Shoes", "45", TODAY.isoformat(), account_id=card["id"])  # owed is now $365
+        paid = self.client.post(f"/api/holdings/{card['id']}/payoff", json={"from_account_id": self.checking})
+        self.assertEqual(paid.status_code, 201, paid.text)
+        self.assertEqual((paid.json()["from_cents"], paid.json()["to_cents"]), (36500, 36500))
+        self.assertEqual((self.balance("Freedom"), self.balance("Checking")), (0, 100000 - 36500))
+
+        self.assertEqual(self.client.post(f"/api/holdings/{card['id']}/payoff",
+                                          json={"from_account_id": self.checking}).status_code, 409)  # nothing owed
+        other = self.add_holding("Sapphire", "10", is_card=True)
+        self.assertEqual(self.client.post(f"/api/holdings/{other['id']}/payoff",
+                                          json={"from_account_id": card["id"]}).status_code, 400)  # not from a card
+        self.assertEqual(self.client.post(f"/api/holdings/{self.checking}/payoff",
+                                          json={"from_account_id": self.checking}).status_code, 404)  # not a card
+
+    def test_fix_a_card_payment(self):
+        # What went wrong: the card's owed was set today, and the payment was dated yesterday.
+        # The card takes it as already in the number you typed; the bank still loses it.
+        card = self.add_holding("Freedom", "320", is_card=True)
+        made = self.client.post("/api/transfers", json={
+            "from_account_id": self.checking, "to_account_id": card["id"], "amount": "320",
+            "occurred_on": (TODAY - timedelta(days=1)).isoformat()}).json()
+        self.assertEqual(self.balance("Freedom"), -32000)  # unchanged
+
+        fixed = self.client.patch(f"/api/transfers/{made['id']}", json={"occurred_on": TODAY.isoformat(), "amount": "300"})
+        self.assertEqual(fixed.status_code, 200, fixed.text)
+        self.assertEqual((fixed.json()["from_cents"], fixed.json()["to_cents"]), (30000, 30000))
+        self.assertEqual(self.balance("Freedom"), -2000)  # dated today, after the owed was set: it counts
+        self.assertEqual(self.client.patch(f"/api/transfers/{made['id']}", json={"note": "Card payment"}).json()["note"],
+                         "Card payment")
+        self.assertEqual(self.client.get(f"/api/transfers/{made['id']}").json()["from_cents"], 30000)
+        self.assertEqual(self.client.patch(f"/api/transfers/{made['id']}", json={"amount": "0"}).status_code, 400)
+        self.assertEqual(self.client.patch("/api/transfers/999", json={"note": "x"}).status_code, 404)
+
 
 if __name__ == "__main__":
     unittest.main()
