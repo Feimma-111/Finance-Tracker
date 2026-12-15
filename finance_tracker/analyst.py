@@ -1164,9 +1164,21 @@ class OllamaClient:
             raise AIError("Ollama sent a response that wasn't JSON") from exc
 
     def models(self) -> List[str]:
-        """Installed models. A short timeout, since this is the 'is the PC on?' check."""
+        """Installed models, best first (see ``model_list``)."""
+        return [m["name"] for m in self.model_list()]
+
+    def model_list(self) -> List[Dict[str, Any]]:
+        """Installed models with their size ("9.0B"), biggest first. A short
+        timeout, since this is the 'is the PC on?' check.
+
+        Ollama lists the newest download first, so "first installed" would
+        quietly switch to whatever you pulled last, even an old 4B model. When
+        you haven't picked one, the biggest is the better bet: it writes the
+        reviews; a small one tends to just repeat the facts back."""
         payload = self._request("/api/tags", timeout=3)
-        return [m["name"] for m in payload.get("models", [])]
+        found = [{"name": m["name"], "size": (m.get("details") or {}).get("parameter_size") or None}
+                 for m in payload.get("models", [])]
+        return sorted(found, key=lambda m: -_billions(m["size"]))  # stable: same size keeps Ollama's newest-first
 
     def _chat(self, body: Dict[str, Any]) -> Dict[str, Any]:
         # Thinking mode is off: every number is computed by the app, so the
@@ -1198,7 +1210,11 @@ class OllamaClient:
             ],
         })
         content = message.get("content", "")
-        return parse_focus_review(content) if focus else parse_review(content)
+        review = parse_focus_review(content) if focus else parse_review(content)
+        kept = check_not_copied({"observations": review.observations, "suggestions": review.suggestions}, facts)
+        if not kept["observations"]:
+            raise AIError("the model's reply only repeated the facts; try again")
+        return Review(review.headline, kept["observations"], kept["suggestions"])
 
     def savings_review(self, model: str, facts: str) -> Dict[str, Any]:
         message = self._chat({
@@ -1210,7 +1226,8 @@ class OllamaClient:
                 {"role": "user", "content": "How much can I save, and are my goals on track?\n\n" + facts},
             ],
         })
-        return parse_sections(message.get("content", ""), {"can_save": 2, "goals": 3, "ideas": 3})
+        review = parse_sections(message.get("content", ""), {"can_save": 2, "goals": 3, "ideas": 3})
+        return {**review, **check_not_copied({k: review[k] for k in ("can_save", "goals", "ideas")}, facts)}
 
     def holdings_review(self, model: str, facts: str) -> Dict[str, Any]:
         message = self._chat({
@@ -1222,7 +1239,8 @@ class OllamaClient:
                 {"role": "user", "content": "How are my investments doing, and what's the market doing?\n\n" + facts},
             ],
         })
-        return parse_holdings_review(message.get("content", ""))
+        review = parse_holdings_review(message.get("content", ""))
+        return {**review, **check_not_copied({k: review[k] for k in ("holdings", "market", "keep_in_mind")}, facts)}
 
     def chat(self, model: str, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]]) -> Dict[str, Any]:
         """One step of a tool-using conversation; returns the model's message."""
@@ -1232,6 +1250,28 @@ class OllamaClient:
             "tools": tools,
             "options": {"temperature": 0.2},
         })
+
+
+def _plain(text: str) -> str:
+    return " ".join(text.lower().replace("’", "'").split()).strip(" .,;:-*•")
+
+
+def _copied(item: str, facts: str) -> bool:
+    """Is this point just a line of the fact sheet, or a row of one of its tables?"""
+    text = _plain(item)
+    return " | " in item or (len(text) >= 12 and text in _plain(facts))
+
+
+def check_not_copied(sections: Dict[str, List[str]], facts: str) -> Dict[str, List[str]]:
+    """Drop points that only repeat the fact sheet. If most of the reply was
+    that, the model didn't review anything (small models do this), so say so
+    rather than show a page of the user's own numbers back to them."""
+    points = [p for items in sections.values() for p in items]
+    copies = [p for p in points if _copied(p, facts)]
+    if points and len(copies) * 2 > len(points):
+        raise AIError("this model only repeated the numbers instead of reviewing them. A bigger model does much "
+                      "better: pick one in Settings → AI analyst (7B or more)")
+    return {key: [p for p in items if not _copied(p, facts)] for key, items in sections.items()}
 
 
 def _items(values: Any) -> List[str]:
@@ -1306,8 +1346,19 @@ def parse_holdings_review(content: str) -> Dict[str, Any]:
     return review
 
 
+def _billions(size: Optional[str]) -> float:
+    """"9.0B" -> 9.0, "500M" -> 0.5; unknown -> 0."""
+    text = (size or "").strip().upper()
+    scale = {"B": 1.0, "M": 0.001, "K": 0.000001}.get(text[-1:], 0.0)
+    try:
+        return float(text[:-1]) * scale
+    except ValueError:
+        return 0.0
+
+
 def pick_model(installed: Sequence[str], preferred: str) -> Optional[str]:
-    """The configured model if installed, else the first installed one."""
+    """The model you picked if it's installed, else the first installed one
+    (``OllamaClient.models`` lists the biggest first)."""
     if preferred and preferred in installed:
         return preferred
     return installed[0] if installed else None

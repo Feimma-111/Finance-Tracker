@@ -317,6 +317,55 @@ class ParsingTests(unittest.TestCase):
         self.assertEqual(pick_model(["a", "b"], "missing"), "a")
         self.assertIsNone(pick_model([], "a"))
 
+    def test_models_are_listed_biggest_first(self):
+        # Ollama lists the newest download first: an old 4B pulled last week
+        # must not quietly take over from the 9B model.
+        class Client(OllamaClient):
+            def _request(self, path, body=None, timeout=None):
+                return {"models": [
+                    {"name": "qwen:latest", "details": {"parameter_size": "4B"}},
+                    {"name": "qwen3.5:latest", "details": {"parameter_size": "9.0B"}},
+                    {"name": "tiny:latest", "details": {"parameter_size": "500M"}},
+                    {"name": "llama3:latest", "details": {"parameter_size": "8.0B"}},
+                    {"name": "odd:latest"},
+                ]}
+
+        client = Client("http://x:11434")
+        self.assertEqual(client.models(), ["qwen3.5:latest", "llama3:latest", "qwen:latest", "tiny:latest", "odd:latest"])
+        self.assertEqual(pick_model(client.models(), ""), "qwen3.5:latest")
+        self.assertEqual(pick_model(client.models(), "qwen:latest"), "qwen:latest")  # yours to choose
+        self.assertEqual(client.model_list()[0], {"name": "qwen3.5:latest", "size": "9.0B"})
+
+    def test_a_reply_that_only_repeats_the_facts_is_turned_down(self):
+        facts = ("Month: December 2026\nTotal spending: $358.76\nTotal income: $888.80\n"
+                 "Net: $530.04 (saved 60% of income)\n"
+                 "Spending by category (this month | previous average | change):\n"
+                 "- Food: $208.57 (58% of spending) | $297.70 | $89.13 less (-29.9%)\n")
+        reply = {}
+
+        class Client(OllamaClient):
+            def _request(self, path, body=None, timeout=None):
+                return {"message": {"content": json.dumps(reply)}}
+
+        client = Client("http://x:11434")
+        reply.update(headline="Financial Review for December 2026",
+                     observations=["Total spending: $358.76", "Total income: $888.80", "Net: $530.04 (saved 60% of income)"],
+                     suggestions=["Spending by category (this month | previous average | change):",
+                                  "Food: $208.57 (58% of spending) | $297.70 | $89.13 less (-29.9%)"])
+        with self.assertRaises(AIError) as caught:
+            client.review("qwen:latest", facts)
+        self.assertIn("bigger model", str(caught.exception))
+
+        # A real review that happens to include one table row: the row is dropped, the rest stays.
+        reply.update(headline="You saved 60% of your income in December.",
+                     observations=["You spent $358.76 and kept $530.04 of your $888.80 income.",
+                                   "Food was down $89.13 (-29.9%) from your usual $297.70."],
+                     suggestions=["Keep cooking at home: it's what brought food down.",
+                                  "Food: $208.57 (58% of spending) | $297.70 | $89.13 less (-29.9%)"])
+        review = client.review("qwen3.5:latest", facts)
+        self.assertEqual(len(review.observations), 2)
+        self.assertEqual(review.suggestions, ["Keep cooking at home: it's what brought food down."])
+
     def test_retries_without_think_for_older_models(self):
         calls = []
 

@@ -122,6 +122,7 @@ export interface OllamaCheck {
   reachable: boolean;
   models: string[];
   model: string | null;
+  sizes?: Record<string, string>; // model -> "9.0B"; the list is biggest first
   error?: string;
 }
 

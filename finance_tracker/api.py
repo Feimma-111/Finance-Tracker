@@ -733,11 +733,15 @@ def create_app(
 
     def ai_check(url: str, preferred: str) -> Dict[str, Any]:
         """Does this Ollama answer, and which model would it use? (~3 seconds at most)"""
+        client = ai_client_factory(url)
         try:
-            installed = ai_client_factory(url).models()
+            listing = client.model_list() if hasattr(client, "model_list") else [
+                {"name": name, "size": None} for name in client.models()]
         except (AIUnavailable, AIError) as exc:
             return {"url": url, "reachable": False, "models": [], "model": None, "error": str(exc)}
-        return {"url": url, "reachable": True, "models": installed, "model": pick_model(installed, preferred)}
+        installed = [m["name"] for m in listing]  # biggest first
+        return {"url": url, "reachable": True, "models": installed, "model": pick_model(installed, preferred),
+                "sizes": {m["name"]: m["size"] for m in listing if m["size"]}}
 
     def ai_connect(store: Store) -> Tuple[Any, str, bool]:
         """The Ollama to ask and its model: your PC, or the backup when the PC is

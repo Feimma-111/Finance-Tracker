@@ -273,7 +273,10 @@ written to the database.
    New-NetFirewallRule -DisplayName "Ollama (Tailscale only)" -Direction Inbound -Protocol TCP -LocalPort 11434 -RemoteAddress 100.64.0.0/10 -Action Allow
    ```
 4. In the app, open **Settings → AI analyst**, enter `http://100.x.y.z:11434`,
-   and pick the model.
+   and pick the model. The list shows each model's size. Until you pick one,
+   the biggest installed model is used, not the newest download. A small model
+   (under 7B) tends to repeat your numbers back instead of reviewing them, and
+   the app turns those replies down with a note saying so.
 
 ### A backup for when the PC is off
 
@@ -475,6 +478,9 @@ The app never lets the model see the database or do arithmetic:
 4. **A number check.** Every dollar amount and percentage in the answer is
    compared with what the lookups and fact sheets returned. Rounding is fine;
    anything else gets a warning in the UI.
+5. **A copy check.** A reply that's mostly lines or table rows lifted from the
+   fact sheet isn't a review, so it's turned down (`check_not_copied`), and a
+   lone copied row is dropped from an otherwise good one.
 
 ```mermaid
 sequenceDiagram

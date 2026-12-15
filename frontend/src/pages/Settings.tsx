@@ -8,6 +8,14 @@ import { currencySymbol, moneyIn } from "../format";
 import { CsvImport } from "../components/CsvImport";
 import { useAsync, type ThemeChoice } from "../hooks";
 
+/** "4B" or "500M": under 7 billion parameters, reviews tend to just repeat the facts. */
+function isSmall(size: string | undefined): boolean {
+  const match = /^([\d.]+)\s*([BM])$/i.exec(size?.trim() ?? "");
+  if (!match) return false;
+  const billions = Number(match[1]) * (match[2].toUpperCase() === "M" ? 0.001 : 1);
+  return billions < 7;
+}
+
 /** The settings behind each Ollama: your PC's, and the backup's. */
 const OLLAMA_KEYS = {
   main: { url: "ai_url", model: "ai_model" },
@@ -62,12 +70,19 @@ function OllamaField({
           <>
             <span className="ai-status online">● Connected to {check.url}</span>
             {check.models.length > 0 && (
-              <label className="field" style={{ maxWidth: 320 }}>
+              <label className="field" style={{ maxWidth: 360 }}>
                 <span>Model</span>
                 <select value={check.model ?? ""}
                   onChange={(e) => save(which === "main" ? { ai_model: e.target.value } : { ai_backup_model: e.target.value })}>
-                  {check.models.map((m) => <option key={m} value={m}>{m}</option>)}
+                  {check.models.map((m) => (
+                    <option key={m} value={m}>{m}{check.sizes?.[m] ? ` · ${check.sizes[m]}` : ""}</option>
+                  ))}
                 </select>
+                <span className="hint">
+                  {isSmall(check.sizes?.[check.model ?? ""])
+                    ? "This is a small model: it tends to repeat your numbers back instead of reviewing them. Pick one of 7B or more if you can."
+                    : "Unless you pick one, the biggest installed model is used."}
+                </span>
               </label>
             )}
           </>
