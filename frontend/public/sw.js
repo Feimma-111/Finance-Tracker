@@ -7,7 +7,8 @@
    changes. Nothing is ever written while the Mac is away.
 
    The copy is forgotten when you lock the app or get signed out, so it can't
-   be seen without the passcode. The AI, downloads and sign-in are never kept. */
+   be seen without the passcode. Saved chats can be read; the AI's own endpoints,
+   downloads and sign-in are never kept. */
 
 const SHELL = "finance-shell-v1"; // the page, its scripts and styles, icons
 const DATA = "finance-api-v1"; // what the API last returned (api.ts clears it too)

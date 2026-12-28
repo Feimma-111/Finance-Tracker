@@ -87,8 +87,12 @@ GET    /api/ai/reviews/{month}       the last saved AI review for a month
 POST   /api/ai/reviews/{month}       generate a new review (on the PC, or the backup)
 POST   /api/ai/focus                 review only the chosen categories (not saved)
 GET    /api/ai/changed               when the data reviews are based on last changed
-POST   /api/ai/ask                   answer a question (the model uses lookup tools); optionally a
-                                     follow-up on a category analysis or a month's review
+GET    /api/chats                    your saved chats with the AI, most recent first
+POST   /api/chats                    start one: blank, or about something the AI wrote (a review...)
+GET    /api/chats/about?key=         the chat about one analysis, if there is one
+GET    /api/chats/{id}               one chat with its messages
+DELETE /api/chats/{id}               delete it
+POST   /api/chats/{id}/messages      ask; the answer streams back as it's written (lines of JSON)
 
 Recurring transactions are caught up at the start of *every* request, so
 whatever opens the app -- your laptop, your phone, a server that's always on --
@@ -110,7 +114,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Literal, Optional, Tuple, Union
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -131,7 +135,7 @@ from .analyst import (
     savings_facts,
     waiting_for,
 )
-from .assistant import ask
+from .assistant import NoAnswer, converse
 from .models import (
     CASHBACK_CATEGORY,
     CURRENCIES,
@@ -296,22 +300,27 @@ class PasscodeChange(BaseModel):
     new: str = Field(max_length=20)
 
 
-class ChatTurn(BaseModel):
-    role: Literal["user", "assistant"]
-    content: str = Field(max_length=4000)
-
-
 class FocusIn(BaseModel):
     month: Optional[str] = Field(None, description="YYYY-MM; defaults to this month")
     categories: List[str] = Field(min_length=1, max_length=30)
 
 
-class QuestionIn(BaseModel):
-    question: str = Field(min_length=1, max_length=500)
-    history: List[ChatTurn] = Field(default_factory=list, max_length=20)
-    focus: Optional[FocusIn] = Field(None, description="follow-up on 'AI on these categories'")
-    review_month: Optional[str] = Field(None, description="follow-up on the saved review of this month (YYYY-MM)")
-    savings: bool = Field(False, description="follow-up on the savings check")
+class AboutIn(BaseModel):
+    """Something the AI wrote, that a chat continues."""
+    kind: Literal["review", "focus", "savings", "holdings"]
+    key: str = Field(min_length=1, max_length=200, description="one chat per analysis: the same key reopens it")
+    title: str = Field(min_length=1, max_length=120)
+    analysis: str = Field(min_length=1, max_length=8000, description="what the AI wrote, as plain text")
+    facts: str = Field("", max_length=100_000, description="the fact sheet it was written from")
+    model: str = Field("", max_length=200)
+
+
+class ChatIn(BaseModel):
+    about: Optional[AboutIn] = None
+
+
+class MessageIn(BaseModel):
+    content: str = Field(min_length=1, max_length=4000)
 
 
 class ImportMapping(BaseModel):
@@ -815,13 +824,14 @@ def create_app(
             review = client.review(model, facts)
         except (AIUnavailable, AIError) as exc:
             raise ai_failed(exc, backup, model) from None
-        return store.save_review(month, model, review.to_dict(), facts)
+        # A chat about this review starts from the saved facts, so they say a little more.
+        return store.save_review(month, model, review.to_dict(), month_facts(store, month, today(), for_chat=True))
 
     @app.post("/api/ai/focus")
     def focus_review(body: FocusIn, store: Store = Depends(get_store)) -> Dict[str, Any]:
         """Have the model look at only the chosen categories for a month.
 
-        Not saved: like the question chat, the dashboard keeps it for the
+        Not saved (only a chat about it is): the dashboard keeps it for the
         browser session. ``created_at`` lets it notice when data changes after.
         """
         month = _month_or_400(body.month) or month_of(today())
@@ -847,38 +857,101 @@ def create_app(
         changed = store.facts_changed_at()
         return {"changed_at": changed.isoformat(timespec="microseconds") if changed else None}
 
-    @app.post("/api/ai/ask")
-    def ask_question(body: QuestionIn, store: Store = Depends(get_store)) -> Dict[str, Any]:
-        """Answer a question using read-only lookup tools. Takes ~2-20 seconds.
+    # ------------------------------------------------------ chats with the AI
 
-        With ``focus``, it's a follow-up on "AI on these categories": the same
-        fact sheet is rebuilt here and given to the model as context. With
-        ``review_month``, it's a follow-up on that month's saved review, and
-        the context is the fact sheet that review was written from, so the
-        chat and the review can't disagree.
-        """
-        context = None
-        if body.focus:
-            focus_month = _month_or_400(body.focus.month) or month_of(today())
-            context = focus_facts(store, focus_month, _categories_or_400(store, body.focus.categories), today())
-        elif body.review_month:
-            saved = store.latest_review(_month_or_400(body.review_month))
-            if saved is None:
-                raise HTTPException(400, "There's no saved review for that month yet.")
-            context = saved["facts"]
-        elif body.savings:
-            context = savings_facts(store, price_service(store), today())
+    def chat_or_404(store: Store, chat_id: int) -> Dict[str, Any]:
+        found = store.get_chat(chat_id)
+        if not found:
+            raise HTTPException(404, "That chat was deleted.")
+        return found
+
+    @app.get("/api/chats")
+    def list_chats(store: Store = Depends(get_store)) -> List[Dict[str, Any]]:
+        return store.list_chats()
+
+    @app.post("/api/chats", status_code=201)
+    def start_chat(body: ChatIn, store: Store = Depends(get_store)) -> Dict[str, Any]:
+        """A new chat, or one about something the AI wrote. The analysis and the
+        facts behind it are kept with the chat, so it can be picked up later
+        with the AI knowing what it said. The same ``about.key`` reopens it."""
+        about = body.about
+        if about is None:
+            return chat_or_404(store, store.add_chat())
+        return chat_or_404(store, store.add_chat(
+            about.title.strip(), kind=about.kind, about_key=about.key, analysis=about.analysis.strip(),
+            context=about.facts, model=about.model))
+
+    @app.get("/api/chats/about")
+    def chat_about(key: str = Query(max_length=200), store: Store = Depends(get_store)) -> Dict[str, Any]:
+        """The chat about one analysis, if one was started (null if not)."""
+        found = store.chat_about(key)
+        return {"chat": store.get_chat(found) if found else None}
+
+    @app.get("/api/chats/{chat_id}")
+    def get_chat(chat_id: int, store: Store = Depends(get_store)) -> Dict[str, Any]:
+        return chat_or_404(store, chat_id)
+
+    @app.delete("/api/chats/{chat_id}", status_code=204)
+    def delete_chat(chat_id: int, store: Store = Depends(get_store)) -> Response:
+        chat_or_404(store, chat_id)
+        store.delete_chat(chat_id)
+        return Response(status_code=204)
+
+    @app.post("/api/chats/{chat_id}/messages")
+    def send_message(chat_id: int, body: MessageIn, store: Store = Depends(get_store)) -> StreamingResponse:
+        """Ask the AI in a chat. The answer streams back as lines of JSON:
+        {"step": lookup} for each lookup the model makes, {"delta": text} as it
+        writes, {"restart": true} if what it wrote wasn't the answer after all,
+        then {"done": true, "chat": ..., "messages": [question, answer]} once
+        both are saved, or {"error": reason}. Nothing is saved unless the
+        answer is complete."""
+        found = chat_or_404(store, chat_id)
+        question = body.content.strip()
+        if not question:
+            raise HTTPException(400, "Type a question first.")
         client, model, backup = ai_connect(store)
-        try:
-            result = ask(
-                store, today(), body.question.strip(),
-                chat=lambda messages, tools: client.chat(model, messages, tools),
-                history=[turn.model_dump() for turn in body.history],
-                context=context,
-            )
-        except (AIUnavailable, AIError) as exc:
-            raise ai_failed(exc, backup, model) from None
-        return {**result, "model": model}
+        day = today()
+
+        def stream() -> Iterator[str]:
+            def line(event: Dict[str, Any]) -> str:
+                return json.dumps(event) + "\n"
+
+            # This runs while the answer is sent, after the request's own
+            # database connection has closed, so it opens its own.
+            with Store(db_path, check_same_thread=False) as own:
+                result = None
+                try:
+                    for event in converse(
+                        own, day, question,
+                        chat=lambda messages, tools: client.chat_stream(model, messages, tools),
+                        history=found["messages"], context=found["context"], analysis=found["analysis"],
+                        sheets={
+                            "investments": lambda: holdings_facts(own, price_service(own), day),
+                            "savings_and_goals": lambda: savings_facts(own, price_service(own), day),
+                        },
+                    ):
+                        if "answer" in event:
+                            result = event
+                        else:
+                            yield line(event)
+                except NoAnswer as exc:
+                    yield line({"error": f"Sorry, {exc}."})
+                    return
+                except (AIUnavailable, AIError) as exc:
+                    yield line({"error": ai_failed(exc, backup, model).detail})
+                    return
+                try:
+                    saved = own.add_exchange(chat_id, question, result["answer"], model,
+                                             result["steps"], result["unverified"])
+                except KeyError:
+                    yield line({"error": "That chat was deleted while the AI was answering."})
+                    return
+                chat = own.get_chat(chat_id)
+                yield line({"done": True, "messages": saved,
+                            "chat": {k: chat[k] for k in ("id", "title", "kind", "updated_at")}})
+
+        return StreamingResponse(stream(), media_type="application/x-ndjson",
+                                 headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
     # -------------------------------------------------------- recurring
 

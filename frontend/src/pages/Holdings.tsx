@@ -5,6 +5,7 @@ import {
 } from "../api";
 import { accountLabel, useCashAccounts } from "../components/AccountField";
 import { AiStatusLine, isOnline } from "../components/AiParts";
+import { analysisText, FollowUpChat } from "../components/FollowUpChat";
 import { AllocationDonut, NetWorthChart } from "../components/charts";
 import { HoldingForm, DueDayField } from "../components/forms";
 import { Sheet } from "../components/Sheet";
@@ -315,6 +316,7 @@ function InvestmentTable({
    is gone when the tab closes. It describes; it never tells you what to buy. */
 
 const AI_KEY = "finance-tracker:holdings-review";
+const HOLDINGS_FOLLOW_UPS = ["What's moved my portfolio most?", "How concentrated am I?", "What did the market do this week?"];
 
 function savedReview(): HoldingsReview | null {
   try {
@@ -387,9 +389,21 @@ function HoldingsAi() {
             this isn't financial advice.
           </p>
           <details className="table-view">
-            <summary>What the AI was shown</summary>
+            <summary>The facts behind this</summary>
             <pre className="ai-facts">{result.facts}</pre>
           </details>
+          <FollowUpChat
+            about={{
+              kind: "holdings", key: `holdings:${result.created_at}`, title: "Your investments",
+              analysis: analysisText(result.review.headline, [
+                ["Your investments", result.review.holdings], ["The market", result.review.market],
+                ["Worth keeping in mind", result.review.keep_in_mind],
+              ]),
+              facts: result.facts, model: result.model,
+            }}
+            online={online}
+            suggestions={HOLDINGS_FOLLOW_UPS}
+          />
         </div>
       ) : (
         !busy && <p className="hint" style={{ margin: "8px 0 0" }}>

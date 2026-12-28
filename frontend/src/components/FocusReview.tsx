@@ -10,8 +10,8 @@ import { FollowUpChat, reviewText } from "./FollowUpChat";
    Results live outside the component (so a request keeps going if you switch
    pages) and in sessionStorage (so they survive a reload), keyed by month and
    category set: go back to "Food + Transport in October" and its analysis is
-   still there. Like the question chat, nothing is saved to the database, and
-   closing the tab clears it. */
+   still there. Closing the tab clears them; asking about one starts a saved
+   chat, which keeps what it said. */
 
 const KEY = "finance-tracker:focus-reviews";
 const MAX_KEPT = 20;
@@ -150,9 +150,11 @@ export function FocusReview({
               <ReviewBody review={result.review} model={result.model} createdAt={result.created_at} facts={result.facts} />
               {/* Keyed by when it was written, so a new analysis starts a new conversation. */}
               <FollowUpChat
-                chatKey={`focus:${key}:${result.created_at}`}
-                analysis={reviewText(result.review)}
-                about={{ focus: { month, categories } }}
+                about={{
+                  kind: "focus", key: `focus:${key}:${result.created_at}`,
+                  title: `${everything ? "All categories" : listNames(result.categories)} in ${monthLabel(result.month)}`,
+                  analysis: reviewText(result.review), facts: result.facts, model: result.model,
+                }}
                 online={online}
                 suggestions={FOLLOW_UPS}
               />

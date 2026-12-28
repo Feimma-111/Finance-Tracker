@@ -35,7 +35,7 @@ Ollama. Backed by 230+ tests.
 | **Credit cards** | What you owe, payments from your bank, the cash back you earn and cash out, and a reminder when a payment is due. |
 | **Investments** | Stocks, crypto, and gold priced live, with gains since you bought and over any period (1W to All), Robinhood style. |
 | **Planning** | Monthly caps per category, ranked savings goals, your pay and how often you're paid, and your next paycheck. |
-| **AI analyst** | Monthly reviews, questions answered from exact lookups, a close look at any categories, a savings check, and a summary of your investments. Every number is computed by the app, never by the model. |
+| **AI analyst** | Monthly reviews, saved chats answered from exact lookups, a close look at any categories, a savings check, and a summary of your investments. Every number is computed by the app, never by the model. |
 | **Phone app** | Installs on your home screen. While the computer running it is asleep, it still opens and shows what you last saw. |
 | **Safety** | Passcode lock, automatic backups, schema upgrades that back up first, and data stored outside the project folder. |
 
@@ -100,8 +100,8 @@ python3 main.py --reset-passcode             # forgot the passcode
 
 ## A tour of the app
 
-The web app has four pages: **Home**, **Transactions**, **Holdings**, and
-**Settings**. On a phone, a bottom tab bar replaces the top navigation, and
+The web app has five pages: **Home**, **Transactions**, **Holdings**,
+**Ask AI**, and **Settings**. On a phone, a bottom tab bar replaces the top navigation, and
 **+ Add** opens a sheet.
 
 ### Home
@@ -212,6 +212,17 @@ what moved it.
 
 Net worth is everything you own minus what you owe on cards.
 
+### Ask AI
+
+- **Chat with the AI about your money.** Answers appear as they're written, and
+  it remembers the conversation, so "and the month before?" works.
+- **Chats are saved** and listed on the left (a dropdown on phones). Reopen one
+  on any device, or delete it.
+- **Reviews carry on as chats.** Asking a question in the **Ask about this** box
+  under any AI review starts a chat that already knows what the review said. It's
+  labeled **Review**, **Categories**, **Savings**, or **Investments** in the list.
+- **Stop** cancels an answer. Nothing is saved unless the answer finishes.
+
 ### Settings
 
 - **Your pay:**
@@ -246,14 +257,14 @@ $167), so the app is built so the model never does math.
 | Panel | What it does |
 |---|---|
 | **Monthly review** | A headline, what stood out, and ideas for the month. |
-| **Ask a question** | "How much did I spend on food since August?", answered from exact lookups. |
+| **Ask AI** | Chats: "How much did I spend on food since August?", answered from exact lookups. |
 | **AI on these categories** | Just the categories you ticked: what drove the spending, and the trend. |
 | **Savings check** | What you can realistically save, per month or per paycheck, and whether each goal is on track. |
 | **AI on your investments** | Your gains, and the market's moves and headlines. It never recommends buying or selling. |
 
-Every panel has a "What the AI was shown" or "How I got this" view, and
-follow-up questions. Chats live in the browser session only; they're never
-written to the database.
+Every panel has a "The facts behind this" or "How I got this" view, and an
+**Ask about this** box. Chats are saved in your database, next to everything
+else, and can be deleted one at a time.
 
 **Setup (Windows example):**
 
@@ -406,6 +417,7 @@ math or writes SQL itself:
   | 10 | a color per goal |
   | 11 | credit cards and cash back |
   | 12 | a card's payment due day |
+  | 13 | saved chats with the AI |
 
 ### Balances that follow transactions
 
@@ -473,11 +485,12 @@ The app never lets the model see the database or do arithmetic:
 3. **Lookup tools for questions.** `assistant.py` gives the model read-only
    tools: `spending_total`, `income_total`, `spending_by_category`,
    `compare_spending`, `monthly_spending`, `find_transactions`,
-   `recurring_charges`, and `net_worth_history`. Python runs each call and
+   `recurring_charges`, and `net_worth_history`, plus `investments` and
+   `savings_and_goals`, which return a fact sheet. Python runs each call and
    returns exact figures.
 4. **A number check.** Every dollar amount and percentage in the answer is
-   compared with what the lookups and fact sheets returned. Rounding is fine;
-   anything else gets a warning in the UI.
+   compared with what the lookups and fact sheets returned, and with numbers you
+   typed yourself. Rounding is fine; anything else gets a warning in the UI.
 5. **A copy check.** A reply that's mostly lines or table rows lifted from the
    fact sheet isn't a review, so it's turned down (`check_not_copied`), and a
    lone copied row is dropped from an otherwise good one.
@@ -499,6 +512,27 @@ sequenceDiagram
 
 News headlines, the one piece of outside text the model sees, are labeled as
 third-party, and the model is told not to follow instructions inside them.
+
+### Chats with the AI
+
+Ollama remembers nothing between requests, so `converse()` in `assistant.py`
+sends the model everything it needs with each question:
+
+1. The rules, today's date, and how you're paid.
+2. For a chat about a review: what the AI wrote, and the same fact sheet it
+   wrote it from. Both are stored with the chat, so it still makes sense weeks
+   later.
+3. The most recent messages that fit (about 6,000 characters).
+4. Your new question, and the lookup tools.
+
+`POST /api/chats/{id}/messages` streams the answer back as lines of JSON: each
+lookup as it happens, then the text as it's written. The question and answer are
+saved together at the end, so a stopped or failed answer leaves nothing behind.
+
+Every request asks Ollama for the same 8,192-token context (`CONTEXT_TOKENS`).
+Its default can be smaller, and it silently drops the start of a longer request.
+When a chat and its lookups get too long for that, the oldest messages are left
+out first (`MAX_PROMPT_CHARS`); they stay in the saved chat.
 
 ### Recurring transactions
 
@@ -539,8 +573,11 @@ known. Each goal then shows what it needs from every paycheck.
 - `App.tsx` routes by URL hash (`#/holdings`) and keeps a `version` counter.
   Saving anything bumps it, and every `useAsync(load, [version])` reloads its
   data.
-- `pages/` holds the four pages. `components/` holds charts (Recharts), forms,
+- `pages/` holds the five pages. `components/` holds charts (Recharts), forms,
   sheets, and AI panels.
+- `chats.ts` holds open chats outside any component, so an answer keeps coming
+  in while you switch pages, and a review's box and the Ask AI page show the
+  same conversation.
 - `styles.css` defines every color as a CSS variable for light and dark mode.
   The look follows Google Calendar. Chart colors were checked for colorblind
   safety, and every colored mark also has a text label or a table view.
@@ -559,7 +596,8 @@ known. Each goal then shows what it needs from every paycheck.
     be slow), the copy is returned with an `X-Offline-Copy` header.
   - `api.ts` sees the header and shows "Your Mac is asleep or offline", and
     refuses changes right away instead of letting them hang.
-  - The AI, downloads, and sign-in are never kept.
+  - Saved chats can be read, but asking needs the server. Reviews, downloads,
+    and sign-in are never kept.
 - **Undo** works because deleting returns the whole transaction, and
   `POST /api/transactions/restore` puts it back under its **old id**. The id
   matters: an account's balance counts transactions added after its balance
@@ -581,7 +619,7 @@ finance_tracker/
   auth.py                     passcode hashing, sessions, lockout
   backup.py                   daily backups, safety copies, restore
   analyst.py                  fact sheets and the Ollama client
-  assistant.py                lookup tools, the tool loop, the number check
+  assistant.py                chats: lookup tools, the tool loop, the number check
   paycheck.py                 pay schedule and the next paycheck
   importer.py                 CSV import: column guessing, parsing, duplicates
   cli.py                      terminal menus and command-line options
@@ -590,7 +628,8 @@ finance_tracker/
 frontend/src/
   api.ts                      typed API client
   App.tsx                     routing, refresh counter, lock screen
-  pages/                      Dashboard, Transactions, Holdings, Settings
+  chats.ts                    open chats, and answers as they're written
+  pages/                      Dashboard, Transactions, Holdings, Ask, Settings
   components/                 charts, forms, sheets, AI panels
   amountMath.ts               math in amount boxes ("18.40+15%")
   styles.css                  design tokens (light + dark) and layout
@@ -655,7 +694,10 @@ also serves interactive docs at **http://127.0.0.1:8000/docs**.
 | GET | `/api/backups/download` | a full copy of the database |
 | GET | `/api/ai/status` | which Ollama the AI will use (the PC, or the backup), and its models |
 | GET / POST | `/api/ai/reviews/{month}` | last saved review / write a new one |
-| POST | `/api/ai/ask` | answer a question with lookup tools |
+| GET / POST | `/api/chats` | saved chats with the AI / start one, blank or about a review |
+| GET | `/api/chats/about?key=` | the chat about one review, if there is one |
+| GET / DELETE | `/api/chats/{id}` | one chat with its messages / delete it |
+| POST | `/api/chats/{id}/messages` | ask; the answer streams back |
 | POST | `/api/ai/focus` | review only the chosen categories |
 | POST | `/api/ai/savings` | the savings check |
 | POST | `/api/ai/holdings` | describe your investments and the market |
@@ -765,7 +807,7 @@ The tests cover:
 - the store and its migrations, including upgrading old databases
 - every API endpoint, through FastAPI's test client
 - scripted terminal sessions
-- the AI's number check, with a fake model
+- the AI's chats and number check, with a fake model
 
 The API tests skip themselves if the web packages aren't installed.
 
@@ -781,7 +823,7 @@ The API tests skip themselves if the web packages aren't installed.
 ## Roadmap
 
 Built: the core ledger; SQLite storage; live prices; the web dashboard; the AI
-analyst and question chat; the passcode lock and phone access; backups;
+analyst and saved chats; the passcode lock and phone access; backups;
 multiple currencies and transfers; caps; ranked savings goals; pay and
 paychecks; credit cards with cash back and due-date reminders; quick add,
 amount math, undo, and filters; subscription spotting; an AI backup on the

@@ -2,7 +2,6 @@ import { useEffect, useState } from "react";
 import { api, type AiStatus, type SavedReview } from "../api";
 import { monthLabel } from "../format";
 import { useAsync, type AsyncState } from "../hooks";
-import { AiAsk } from "./AiAsk";
 import { AiStatusLine, isOnline, ReviewBody } from "./AiParts";
 import { FollowUpChat, reviewText } from "./FollowUpChat";
 
@@ -23,22 +22,6 @@ export function AiReview({ month, version, status }: { month: string; version: n
   const [review, setReview] = useState<SavedReview | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // Remember the open tab for this browser session, like the chat itself.
-  const [tab, setTabState] = useState<"review" | "ask">(() => {
-    try {
-      return sessionStorage.getItem("finance-tracker:ai-tab") === "ask" ? "ask" : "review";
-    } catch {
-      return "review";
-    }
-  });
-  const setTab = (next: "review" | "ask") => {
-    setTabState(next);
-    try {
-      sessionStorage.setItem("finance-tracker:ai-tab", next);
-    } catch {
-      // storage blocked; the tab just won't be remembered
-    }
-  };
 
   useEffect(() => {
     setReview(saved.data?.saved ?? null);
@@ -65,7 +48,8 @@ export function AiReview({ month, version, status }: { month: string; version: n
         <h2 className="card-title">AI analyst</h2>
         <span className="card-subtitle">Runs on your own computer; your data stays private</span>
         <div className="card-action">
-          {tab === "review" && online && (
+          <a className="btn btn-small" href="#/ask">Ask AI</a>
+          {online && (
             <button className="btn btn-small btn-primary" onClick={generate} disabled={busy}>
               {busy ? "Thinking…" : review ? "Write a new review" : "Review this month"}
             </button>
@@ -74,21 +58,10 @@ export function AiReview({ month, version, status }: { month: string; version: n
       </div>
 
       <div className="ai-tabs">
-        <div className="segmented" role="tablist" aria-label="AI analyst">
-          <button role="tab" type="button" aria-pressed={tab === "review"} aria-selected={tab === "review"} onClick={() => setTab("review")}>
-            Review of {monthLabel(month)}
-          </button>
-          <button role="tab" type="button" aria-pressed={tab === "ask"} aria-selected={tab === "ask"} onClick={() => setTab("ask")}>
-            Ask a question
-          </button>
-        </div>
+        <h3 className="ai-heading" style={{ margin: 0 }}>Review of {monthLabel(month)}</h3>
         <AiStatusLine status={status} offlineNote="Saved reviews still show below." />
       </div>
 
-      {tab === "ask" ? (
-        <AiAsk online={online} />
-      ) : (
-        <>
       {busy && <p className="hint">Asking the model. This usually takes 5–30 seconds.</p>}
       {error && <p className="message error">{error}</p>}
 
@@ -107,9 +80,10 @@ export function AiReview({ month, version, status }: { month: string; version: n
           )}
           <ReviewBody review={review.review} model={review.model} createdAt={review.created_at} facts={review.facts} />
           <FollowUpChat
-            chatKey={`review:${month}:${review.created_at}`}
-            analysis={reviewText(review.review)}
-            about={{ review_month: month }}
+            about={{
+              kind: "review", key: `review:${month}:${review.created_at}`, title: `Review of ${monthLabel(month)}`,
+              analysis: reviewText(review.review), facts: review.facts, model: review.model,
+            }}
             online={online}
             suggestions={REVIEW_FOLLOW_UPS}
           />
@@ -121,8 +95,6 @@ export function AiReview({ month, version, status }: { month: string; version: n
             {online ? " Click “Review this month” to get one." : ""}
           </p>
         )
-      )}
-        </>
       )}
     </div>
   );

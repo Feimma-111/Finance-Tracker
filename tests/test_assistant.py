@@ -1,11 +1,12 @@
-"""Ask-a-question: the lookup tools, the tool-calling loop, and the number check."""
+"""Chats with the AI: the lookup tools, the conversation loop, the number check, and saved chats."""
 
+import json
 import os
 import tempfile
 import unittest
 from datetime import date
 
-from finance_tracker.assistant import Tools, ask, unverified_numbers
+from finance_tracker.assistant import NoAnswer, Tools, converse, unverified_numbers
 from finance_tracker.models import Frequency, Kind, RecurringRule, Transaction
 from finance_tracker.store import Store
 
@@ -69,8 +70,12 @@ class ToolTests(unittest.TestCase):
         compare = self.tools.run("compare_spending", {
             "first_start": "2026-08-01", "first_end": "2026-08-31",
             "second_start": "2026-09-01", "second_end": "2026-09-30", "category": "Groceries"})
-        self.assertEqual(compare["difference"], "$100.00 less in the second period")
+        self.assertEqual(compare["difference"], "$100.00 less in September 2026 than in August 2026")
         self.assertEqual(compare["percent_change"], "-33.3%")
+        partial = self.tools.run("compare_spending", {
+            "first_start": "2026-08-01", "first_end": "2026-08-15", "second_start": "2026-09-01", "second_end": "2026-09-30"})
+        self.assertEqual(partial["difference"],
+                         "$589.00 less in September 2026 than in 2026-08-01 to 2026-08-15")
 
     def test_monthly_spending(self):
         result = self.tools.run("monthly_spending", {"start_month": "2026-08", "end_month": "2026-11"})
@@ -109,7 +114,7 @@ class ToolTests(unittest.TestCase):
         self.assertEqual(monthly["monthly_average_you_control"], "$6.33")
         compare = tools.run("compare_spending", {"first_start": "2026-08-01", "first_end": "2026-08-31",
                                                  "second_start": "2026-10-01", "second_end": "2026-10-31"})
-        self.assertEqual(compare["spending_you_control_difference"], "$6.00 less in the second period")
+        self.assertEqual(compare["spending_you_control_difference"], "$6.00 less in October 2026 than in August 2026")
         self.assertEqual(tools.run("spending_total", {"start": "2026-08-01", "end": "2026-08-31",
                                                       "category": "Travel"})["covered_by_someone_else"],
                          "Family pays for these")
@@ -125,7 +130,8 @@ class ToolTests(unittest.TestCase):
 
 
 class FakeModel:
-    """Plays back scripted replies and records what it was sent."""
+    """Plays back scripted replies, a step at a time, and records what it was sent.
+    A reply is a list of pieces (as the model streams them), or one whole message."""
 
     def __init__(self, replies):
         self.replies = list(replies)
@@ -133,14 +139,21 @@ class FakeModel:
 
     def __call__(self, messages, tools):
         self.sent.append(list(messages))
-        return self.replies.pop(0)
+        reply = self.replies.pop(0)
+        return reply if isinstance(reply, list) else [reply]
 
 
 def tool_call(name, **arguments):
     return {"content": "", "tool_calls": [{"function": {"name": name, "arguments": arguments}}]}
 
 
-class AskLoopTests(unittest.TestCase):
+def ask(*args, **kwargs):
+    """Run a question to the end: (the final result, every event on the way)."""
+    events = list(converse(*args, **kwargs))
+    return events[-1], events[:-1]
+
+
+class ConversationTests(unittest.TestCase):
     def setUp(self):
         self.store = Store(":memory:")
         seed(self.store)
@@ -151,51 +164,125 @@ class AskLoopTests(unittest.TestCase):
     def test_tool_then_answer(self):
         model = FakeModel([
             tool_call("spending_total", start="2026-08-01", end="2026-11-22", category="Food"),
-            {"content": "You've spent $61.00 on food since August."},
+            [{"content": "You've spent "}, {"content": "$61.00 on food since August."}],
         ])
-        result = ask(self.store, TODAY, "How much on food since August?", model)
+        result, events = ask(self.store, TODAY, "How much on food since August?", model)
         self.assertEqual(result["answer"], "You've spent $61.00 on food since August.")
         self.assertEqual(result["unverified"], [])
         self.assertEqual(result["steps"][0]["result"]["total"], "$61.00")
+        # The lookup is reported as it happens, then the answer arrives in pieces.
+        self.assertEqual([next(iter(e)) for e in events], ["step", "delta", "delta"])
+        self.assertEqual(events[0]["step"]["tool"], "spending_total")
         # The second request carried the tool result back to the model.
         tool_message = model.sent[1][-1]
         self.assertEqual((tool_message["role"], tool_message["tool_name"]), ("tool", "spending_total"))
         self.assertIn("Today is 2026-11-22", model.sent[0][0]["content"])
+
+    def test_text_before_a_lookup_is_not_the_answer(self):
+        model = FakeModel([
+            [{"content": "Let me check."}, {"tool_calls": tool_call("list_categories")["tool_calls"]}],
+            {"content": "You have Food and Groceries."},
+        ])
+        result, events = ask(self.store, TODAY, "Categories?", model)
+        self.assertEqual(result["answer"], "You have Food and Groceries.")
+        self.assertEqual([next(iter(e)) for e in events], ["delta", "restart", "step", "delta"])
 
     def test_invented_numbers_are_flagged(self):
         model = FakeModel([
             tool_call("spending_total", start="2026-08-01", end="2026-11-22", category="Food"),
             {"content": "You spent $61.00 on food, about $20.33 a month (33% of your budget)."},
         ])
-        result = ask(self.store, TODAY, "Food since August?", model)
+        result, _ = ask(self.store, TODAY, "Food since August?", model)
         self.assertEqual(result["unverified"], ["$20.33", "33%"])
 
-    def test_history_and_round_limit(self):
+    def test_no_answer_and_round_limit(self):
         endless = FakeModel([tool_call("list_categories")] * 10)
-        result = ask(self.store, TODAY, "?", endless,
-                     history=[{"role": "user", "content": "hi"}, {"role": "system", "content": "ignored"}])
-        self.assertIn("couldn't work that out", result["answer"])
-        roles = [m["role"] for m in endless.sent[0]]
-        self.assertEqual(roles, ["system", "user", "user"])  # injected "system" turn dropped
+        with self.assertRaises(NoAnswer):
+            ask(self.store, TODAY, "?", endless)
+        with self.assertRaises(NoAnswer):
+            ask(self.store, TODAY, "?", FakeModel([{"content": "  "}]))
+
+    def test_history_keeps_the_end_of_the_conversation(self):
+        model = FakeModel([{"content": "Sure."}])
+        history = [
+            {"role": "user", "content": "first question " + "x" * 3000},
+            {"role": "assistant", "content": "first answer " + "y" * 3000},
+            {"role": "user", "content": "second question " + "x" * 3000},
+            {"role": "system", "content": "ignored"},
+            {"role": "assistant", "content": "second answer " + "y" * 3000},
+            {"role": "user", "content": "And groceries?"},
+            {"role": "assistant", "content": "Groceries were $200.00."},
+        ]
+        ask(self.store, TODAY, "Thanks", model, history=history)
+        sent = model.sent[0]
+        self.assertEqual([m["role"] for m in sent], ["system", "user", "assistant", "user", "assistant", "user"])
+        self.assertTrue(sent[1]["content"].startswith("second question"))  # the oldest turns didn't fit
+        self.assertEqual(len(sent[1]["content"]), 2500)                     # and long ones are cut short
+
+    def test_facts_come_before_lookups(self):
+        # Told to always use a tool, models ignore the facts a chat comes with.
+        model = FakeModel([{"content": "Fine."}, {"content": "Fine."}])
+        ask(self.store, TODAY, "Why?", model, analysis="Up a lot.", context="- Food: $108.46 more")
+        self.assertIn("Look for the answer in the facts below first", model.sent[0][0]["content"])
+        self.assertNotIn("Always call a tool", model.sent[0][0]["content"])
+        ask(self.store, TODAY, "Why?", model)
+        self.assertIn("Always call a tool to get numbers", model.sent[1][0]["content"])
+
+    def test_a_big_lookup_pushes_out_the_oldest_messages(self):
+        history = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"Message {i}. " + "word " * 180}
+                   for i in range(6)]
+        model = FakeModel([tool_call("investments"), {"content": "Fine."}])
+        ask(self.store, TODAY, "And now?", model, history=history, sheets={"investments": lambda: "fact " * 1300})
+        first, second = model.sent
+        self.assertTrue(any("Message 0." in m["content"] for m in first))
+        kept = [m["content"][:10] for m in second if m["content"].startswith("Message")]
+        self.assertLess(len(kept), 6)
+        self.assertEqual(kept, [f"Message {i}." for i in range(6 - len(kept), 6)])  # the newest are kept
+        self.assertEqual(len(kept) % 2, 0)  # and start on a question
+        self.assertLessEqual(sum(len(m["content"]) for m in second), 13000)
+        self.assertEqual([m["role"] for m in second[-3:]], ["user", "assistant", "tool"])
+
+    def test_fact_sheet_lookups(self):
+        written = []
+
+        def investments():
+            written.append(1)
+            return "- Fund: worth $1,823.60, 100% of your investments"
+
+        model = FakeModel([tool_call("investments"), {"content": "Your fund is worth $1,823.60, and $5 is not in there."}])
+        result, _ = ask(self.store, TODAY, "How are my investments?", model, sheets={"investments": investments})
+        self.assertEqual(result["steps"][0]["result"], {"facts": "- Fund: worth $1,823.60, 100% of your investments"})
+        self.assertEqual((result["unverified"], len(written)), (["$5"], 1))
+        missing = Tools(self.store, TODAY).run("savings_and_goals", {})
+        self.assertIn("isn't available", missing["error"])
 
     def test_number_check_allows_rounding(self):
         steps = [{"result": {"total": "$1,084.27", "share": "15.9%", "change": "-33.3%"}}]
         self.assertEqual(unverified_numbers("About $1,084 (16%), down 33.3%.", steps), [])
         self.assertEqual(unverified_numbers("That's $1,100.", steps), ["$1,100"])
 
-    def test_follow_up_with_context(self):
-        # A follow-up on an analysis: its fact sheet is context, and its numbers count as checked.
-        model = FakeModel([{"content": "Boba was $87.81 of it, and Food is up 83.9%. Maybe $20 less?"}])
-        result = ask(self.store, TODAY, "What drove it?", model,
-                     context="- Boba (Food): 3 purchases, $87.81\n- Food: $108.46 more (+83.9%)")
+    def test_a_chat_about_an_analysis(self):
+        # Its fact sheet and what the AI wrote are context; the facts' numbers count as checked,
+        # and so do the user's own numbers and what earlier lookups in the chat returned.
+        model = FakeModel([{"content": "Boba was $87.81 of it, Food is up 83.9%, and $150 a month "
+                                       "is more than the $61.00 you spent. Maybe $20 less?"}])
+        history = [
+            {"role": "user", "content": "Food since August?"},
+            {"role": "assistant", "content": "You spent $61.00.", "steps": [{"result": {"total": "$61.00"}}]},
+        ]
+        result, _ = ask(self.store, TODAY, "What if I budget $150 a month?", model, history=history,
+                        analysis="Food is up a lot, mostly boba.",
+                        context="- Boba (Food): 3 purchases, $87.81\n- Food: $108.46 more (+83.9%)")
         self.assertEqual(result["unverified"], ["$20"])
-        roles = [m["role"] for m in model.sent[0]]
-        self.assertEqual(roles, ["system", "system", "user"])
-        self.assertIn("Boba (Food): 3 purchases", model.sent[0][1]["content"])
+        sent = model.sent[0]
+        self.assertEqual([m["role"] for m in sent], ["system", "system", "user", "assistant", "user"])
+        self.assertIn("Food is up a lot, mostly boba.", sent[1]["content"])
+        self.assertIn("Boba (Food): 3 purchases", sent[1]["content"])
 
 
 class FakeAI:
     sent = []
+    replies = None  # scripted replies; by default: list the categories, then answer
 
     def __init__(self, url):
         pass
@@ -207,56 +294,126 @@ class FakeAI:
         from finance_tracker.analyst import Review
         return Review("A steady month.", ["Groceries were the biggest cost."], ["Plan meals."])
 
-    def chat(self, model, messages, tools):
-        FakeAI.sent.append(messages)
-        if messages[-1]["role"] == "user":
-            return tool_call("list_categories")
-        return {"content": "You have categories for food and groceries."}
+    def chat_stream(self, model, messages, tools):
+        FakeAI.sent.append(list(messages))
+        if FakeAI.replies is not None:
+            reply = FakeAI.replies.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            yield from reply
+        elif messages[-1]["role"] == "user":
+            yield tool_call("list_categories")
+        else:
+            yield {"content": "You have categories "}
+            yield {"content": "for food and groceries."}
+
+
+def events(response):
+    return [json.loads(line) for line in response.text.splitlines() if line.strip()]
 
 
 @unittest.skipIf(TestClient is None, "install requirements.txt to test the web API")
-class AskApiTests(unittest.TestCase):
-    def test_ask_endpoint(self):
-        with tempfile.TemporaryDirectory() as folder:
-            app = create_app(os.path.join(folder, "f.db"), provider=FakeProvider({}),
-                             today=lambda: TODAY, static_dir=None, ai_client_factory=FakeAI)
-            with TestClient(app) as client:
-                sign_in(client)
-                self.assertEqual(client.post("/api/ai/ask", json={"question": "hi"}).status_code, 400)  # not set up
-                client.put("/api/settings", json={"ai_url": "http://pc:11434"})
-                reply = client.post("/api/ai/ask", json={
-                    "question": "What categories do I have?",
-                    "history": [{"role": "user", "content": "hello"}, {"role": "assistant", "content": "hi!"}],
-                }).json()
-                self.assertEqual(reply["answer"], "You have categories for food and groceries.")
-                self.assertEqual(reply["steps"][0]["tool"], "list_categories")
-                self.assertEqual(reply["model"], "qwen3.5:latest")
-                self.assertEqual(client.post("/api/ai/ask", json={"question": ""}).status_code, 422)
+class ChatApiTests(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        app = create_app(os.path.join(self.folder.name, "f.db"), provider=FakeProvider({}),
+                         today=lambda: TODAY, static_dir=None, ai_client_factory=FakeAI)
+        self.client = TestClient(app)
+        self.client.__enter__()
+        sign_in(self.client)
+        FakeAI.sent, FakeAI.replies = [], None
 
-                # A follow-up on "AI on these categories": the server rebuilds its fact sheet.
-                client.post("/api/transactions", json={
-                    "description": "Boba", "amount": "6", "category": "Food", "occurred_on": "2026-11-03"})
-                FakeAI.sent = []
-                follow_up = client.post("/api/ai/ask", json={
-                    "question": "Why?", "focus": {"month": "2026-11", "categories": ["food"]}})
-                self.assertEqual(follow_up.status_code, 200)
-                context = FakeAI.sent[0][1]["content"]
-                self.assertIn("Categories you asked about: Food", context)
-                self.assertIn("Boba (Food)", context)
-                self.assertEqual(client.post("/api/ai/ask", json={
-                    "question": "Why?", "focus": {"categories": ["Nope"]}}).status_code, 400)
+    def tearDown(self):
+        self.client.__exit__(None, None, None)
+        self.folder.cleanup()
 
-                # A follow-up on the month's review: its saved fact sheet is the context.
-                review_question = {"question": "Why?", "review_month": "2026-11"}
-                self.assertEqual(client.post("/api/ai/ask", json=review_question).status_code, 400)  # no review yet
-                saved = client.post("/api/ai/reviews/2026-11").json()
-                client.post("/api/transactions", json={  # data changes after the review...
-                    "description": "Late boba", "amount": "7", "category": "Food", "occurred_on": "2026-11-20"})
-                FakeAI.sent = []
-                self.assertEqual(client.post("/api/ai/ask", json=review_question).status_code, 200)
-                context = FakeAI.sent[0][1]["content"]
-                self.assertIn(saved["facts"], context)  # ...but the chat uses what the review saw
-                self.assertNotIn("Late boba", context)
+    def test_a_chat(self):
+        client = self.client
+        chat = client.post("/api/chats", json={}).json()
+        self.assertEqual((chat["title"], chat["kind"], chat["messages"]), ("New chat", "ask", []))
+        self.assertEqual(client.get("/api/chats").json(), [])  # empty chats aren't listed
+        ask_url = f"/api/chats/{chat['id']}/messages"
+        self.assertEqual(client.post(ask_url, json={"content": "hi"}).status_code, 400)  # AI not set up
+        client.put("/api/settings", json={"ai_url": "http://pc:11434"})
+        self.assertEqual(client.post(ask_url, json={"content": ""}).status_code, 422)
+
+        reply = client.post(ask_url, json={"content": "What categories do I have?"})
+        self.assertEqual(reply.status_code, 200)
+        self.assertEqual(reply.headers["content-type"], "application/x-ndjson")
+        got = events(reply)
+        self.assertEqual(got[0]["step"]["tool"], "list_categories")
+        self.assertEqual("".join(e["delta"] for e in got if "delta" in e),
+                         "You have categories for food and groceries.")
+        done = got[-1]
+        self.assertTrue(done["done"])
+        self.assertEqual(done["chat"]["title"], "What categories do I have?")  # the first question names it
+        question, answer = done["messages"]
+        self.assertEqual((question["role"], answer["role"]), ("user", "assistant"))
+        self.assertEqual(answer["content"], "You have categories for food and groceries.")
+        self.assertEqual((answer["model"], answer["steps"][0]["tool"]), ("qwen3.5:latest", "list_categories"))
+
+        # Saved: it's listed, reopens with both messages, and the next question sees them.
+        listed = client.get("/api/chats").json()
+        self.assertEqual([(c["id"], c["messages"]) for c in listed], [(chat["id"], 2)])
+        self.assertEqual(len(client.get(f"/api/chats/{chat['id']}").json()["messages"]), 2)
+        FakeAI.sent = []
+        client.post(ask_url, json={"content": "And which is biggest?"})
+        roles = [m["role"] for m in FakeAI.sent[0]]
+        self.assertEqual(roles, ["system", "user", "assistant", "user"])
+        self.assertEqual(client.get(f"/api/chats/{chat['id']}").json()["title"], "What categories do I have?")
+
+        # Deleted: gone, with its messages.
+        self.assertEqual(client.delete(f"/api/chats/{chat['id']}").status_code, 204)
+        self.assertEqual(client.get(f"/api/chats/{chat['id']}").status_code, 404)
+        self.assertEqual(client.post(ask_url, json={"content": "hi"}).status_code, 404)
+        self.assertEqual(client.get("/api/chats").json(), [])
+
+    def test_chats_can_look_up_investments_and_goals(self):
+        client = self.client
+        client.put("/api/settings", json={"ai_url": "http://pc:11434", "income_hourly": "18.50",
+                                          "income_hours_per_week": 20})
+        client.post("/api/goals", json={"name": "Japan trip", "target": "1500", "saved": "600"})
+        FakeAI.replies = [[tool_call("savings_and_goals")], [tool_call("investments")], [{"content": "Going well."}]]
+        chat = client.post("/api/chats", json={}).json()
+        done = events(client.post(f"/api/chats/{chat['id']}/messages", json={"content": "How am I doing?"}))[-1]
+        savings, investments = done["messages"][1]["steps"]
+        self.assertIn("Japan trip", savings["result"]["facts"])
+        self.assertIn("$18.50 an hour", savings["result"]["facts"])
+        self.assertIn("facts", investments["result"])
+
+    def test_a_failed_answer_saves_nothing(self):
+        from finance_tracker.analyst import AIUnavailable
+        client = self.client
+        client.put("/api/settings", json={"ai_url": "http://pc:11434"})
+        chat = client.post("/api/chats", json={}).json()
+        ask_url = f"/api/chats/{chat['id']}/messages"
+        FakeAI.replies = [AIUnavailable("gone")]
+        got = events(client.post(ask_url, json={"content": "hi"}))
+        self.assertEqual(got, [{"error": "Your PC is offline, or Ollama isn't running on it."}])
+        FakeAI.replies = [[{"content": " "}]]
+        self.assertIn("couldn't work that out", events(client.post(ask_url, json={"content": "hi"}))[-1]["error"])
+        self.assertEqual(client.get(f"/api/chats/{chat['id']}").json()["messages"], [])
+
+    def test_a_chat_about_a_review(self):
+        client = self.client
+        client.put("/api/settings", json={"ai_url": "http://pc:11434"})
+        review = client.post("/api/ai/reviews/2026-11").json()
+        about = {"kind": "review", "key": f"review:2026-11:{review['created_at']}", "title": "November 2026 review",
+                 "analysis": "A steady month.\n- Groceries were the biggest cost.", "facts": review["facts"],
+                 "model": review["model"]}
+        self.assertEqual(client.get("/api/chats/about", params={"key": about["key"]}).json(), {"chat": None})
+        chat = client.post("/api/chats", json={"about": about}).json()
+        self.assertEqual((chat["title"], chat["kind"], chat["analysis"]),
+                         ("November 2026 review", "review", about["analysis"]))
+        self.assertEqual(client.post("/api/chats", json={"about": about}).json()["id"], chat["id"])  # one per review
+
+        client.post(f"/api/chats/{chat['id']}/messages", json={"content": "Why?"})
+        context = FakeAI.sent[0][1]["content"]
+        self.assertIn("Groceries were the biggest cost.", context)  # what the AI wrote...
+        self.assertIn(review["facts"], context)                     # ...and the facts it saw
+        found = client.get("/api/chats/about", params={"key": about["key"]}).json()["chat"]
+        self.assertEqual((found["id"], found["title"], len(found["messages"])), (chat["id"], "November 2026 review", 2))
+        self.assertEqual(client.post("/api/chats", json={"about": {**about, "kind": "nope"}}).status_code, 422)
 
 
 if __name__ == "__main__":

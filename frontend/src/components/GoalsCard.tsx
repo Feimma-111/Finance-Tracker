@@ -5,7 +5,7 @@ import { useAsync, type AsyncState } from "../hooks";
 import { useCashAccounts } from "./AccountField";
 import { AiStatusLine, isOnline } from "./AiParts";
 import { DateInput } from "./DateInput";
-import { FollowUpChat } from "./FollowUpChat";
+import { analysisText, FollowUpChat } from "./FollowUpChat";
 import { Sheet } from "./Sheet";
 
 /* Savings goals ("Japan trip, $1,500 by June"), in the order you rank them,
@@ -508,13 +508,18 @@ function SavingsCheckPanel({ status, hasGoals, version }: { status: AsyncState<A
             {" "}by {result.model}. AI can make mistakes, and this isn't financial advice.
           </p>
           <details className="table-view">
-            <summary>What the AI was shown</summary>
+            <summary>The facts behind this</summary>
             <pre className="ai-facts">{result.facts}</pre>
           </details>
           <FollowUpChat
-            chatKey={`savings:${result.created_at}`}
-            analysis={[result.review.headline, ...result.review.can_save, ...result.review.goals, "Ideas:", ...result.review.ideas].join("\n")}
-            about={{ savings: true }}
+            about={{
+              kind: "savings", key: `savings:${result.created_at}`, title: "Savings check",
+              analysis: analysisText(result.review.headline, [
+                ["What you can save", result.review.can_save], [hasGoals ? "Your goals" : "Goals", result.review.goals],
+                ["Ideas", result.review.ideas],
+              ]),
+              facts: result.facts, model: result.model,
+            }}
             online={online}
             suggestions={FOLLOW_UPS}
           />

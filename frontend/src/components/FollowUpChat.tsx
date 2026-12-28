@@ -1,108 +1,61 @@
-import { useState, useSyncExternalStore, type FormEvent } from "react";
-import { api, type AskAbout, type ChatTurn, type ReviewText } from "../api";
-import type { ChatMessage } from "../chatStore";
-import { ChatThread } from "./AiAsk";
+import { useEffect, useState, type FormEvent } from "react";
+import type { ChatAbout, ReviewText } from "../api";
+import { ask, findChat, stopAnswer, useChats } from "../chats";
+import { ChatThread } from "./ChatThread";
 
-/* Follow-up questions on something the AI wrote: the monthly review, or the
-   look at ticked categories. The server gives the model that analysis's fact
-   sheet as context (and the lookup tools), and this conversation as history.
+/* "Ask about this", under something the AI wrote: the monthly review, the look
+   at ticked categories, the savings check, the investments check.
 
-   Conversations live outside the components (a question keeps going if you
-   switch pages) and in sessionStorage (they survive a reload), keyed by the
-   analysis they're about -- a new analysis starts a new conversation. Like
-   the main chat, nothing is saved to the database. */
+   The first question starts a saved chat that keeps what the AI wrote and the
+   facts it saw, so the model knows what it said, and you can come back to it
+   later on the Ask AI page (even after the review itself is gone). One chat
+   per analysis: a new review starts a new chat. */
 
-const KEY = "finance-tracker:follow-ups";
-const MAX_KEPT = 30;
-
-interface State {
-  chats: Record<string, ChatMessage[]>;
-  asking: Record<string, true>;
-}
-
-function load(): Record<string, ChatMessage[]> {
-  try {
-    const saved = JSON.parse(sessionStorage.getItem(KEY) ?? "{}");
-    return saved && typeof saved === "object" && !Array.isArray(saved) ? saved : {};
-  } catch {
-    return {};
-  }
-}
-
-let state: State = { chats: load(), asking: {} };
-const listeners = new Set<() => void>();
-
-function set(next: State) {
-  state = next;
-  try {
-    const kept = Object.entries(state.chats).slice(-MAX_KEPT); // insertion order: newest last
-    sessionStorage.setItem(KEY, JSON.stringify(Object.fromEntries(kept)));
-  } catch {
-    // storage blocked (private window): the chat still works until reload
-  }
-  listeners.forEach((listener) => listener());
-}
-
-function useFollowUps(): State {
-  return useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    () => state,
-  );
-}
-
-/** What the AI wrote, as plain text, so the model knows what it said before. */
+/** What the AI wrote, as Markdown, for the chat to continue from. */
 export function reviewText(review: ReviewText): string {
-  const { headline, observations, suggestions } = review;
-  return [headline, ...observations.map((o) => `- ${o}`), "Ideas:", ...suggestions.map((s) => `- ${s}`)].join("\n");
+  return analysisText(review.headline, [["What stood out", review.observations], ["Ideas", review.suggestions]]);
 }
 
-async function askFollowUp(chatKey: string, question: string, analysis: string, about: AskAbout): Promise<void> {
-  question = question.trim();
-  if (!question || state.asking[chatKey]) return;
-  const earlier = state.chats[chatKey] ?? [];
-  const history: ChatTurn[] = [
-    { role: "assistant", content: analysis },
-    ...earlier.filter((m) => !m.error).map(({ role, content }) => ({ role, content })),
-  ];
-  const withQuestion: ChatMessage[] = [...earlier, { role: "user", content: question }];
-  set({ chats: { ...state.chats, [chatKey]: withQuestion }, asking: { ...state.asking, [chatKey]: true } });
-  let reply: ChatMessage;
-  try {
-    const answer = await api.ask(question, history, about);
-    reply = { role: "assistant", content: answer.answer, result: answer };
-  } catch (e) {
-    reply = { role: "assistant", content: (e as Error).message, error: true };
+/** A headline and its sections ("What stood out", "Ideas"...), as Markdown. */
+export function analysisText(headline: string, sections: [string, string[]][]): string {
+  const parts = [`**${headline}**`];
+  for (const [title, items] of sections) {
+    if (items.length) parts.push(`${title}:\n${items.map((item) => `- ${item}`).join("\n")}`);
   }
-  const { [chatKey]: _, ...asking } = state.asking;
-  set({ chats: { ...state.chats, [chatKey]: [...withQuestion, reply] }, asking });
+  return parts.join("\n\n");
 }
 
-/** "Ask about this": suggestions to start, then the conversation and a box to ask more. */
-export function FollowUpChat({
-  chatKey,
-  analysis,
-  about,
-  online,
-  suggestions,
-}: {
-  chatKey: string; // one conversation per analysis
-  analysis: string; // what the AI wrote (see reviewText)
-  about: AskAbout; // which fact sheet the server uses as context
+export function FollowUpChat({ about, online, suggestions }: {
+  about: ChatAbout;
   online: boolean;
   suggestions: string[];
 }) {
-  const all = useFollowUps();
-  const messages = all.chats[chatKey] ?? [];
-  const busy = !!all.asking[chatKey];
+  const store = useChats();
   const [draft, setDraft] = useState("");
+  const [startError, setStartError] = useState<string | null>(null);
+  const known = about.key in store.byKey;
+  const chatId = store.byKey[about.key] ?? null;
 
-  function send(question: string) {
-    if (!question.trim() || busy) return;
+  // Was a chat about this started before (maybe on another device)?
+  useEffect(() => {
+    if (!known) findChat(about.key).catch(() => {}); // offline: it's found next time
+  }, [about.key, known]);
+
+  const chat = chatId !== null ? store.chats[chatId] : undefined;
+  const live = chatId !== null ? store.live[chatId] : undefined;
+  const error = (chatId !== null ? store.errors[chatId] : undefined) ?? startError ?? undefined;
+  const started = !!(chat?.messages.length || live);
+
+  async function send(text: string) {
+    const question = text.trim();
+    if (!question || live) return;
     setDraft("");
-    askFollowUp(chatKey, question, analysis, about);
+    setStartError(null);
+    const asked = await ask(chatId ?? about, question);
+    if (!asked.ok) {
+      setDraft((current) => current || question);
+      if (asked.id === null) setStartError(asked.error ?? null);
+    }
   }
 
   function submit(event: FormEvent) {
@@ -112,9 +65,12 @@ export function FollowUpChat({
 
   return (
     <div className="follow-up">
-      <h3 className="ai-heading">Ask about this</h3>
-      {messages.length > 0 ? (
-        <ChatThread messages={messages} busy={busy} />
+      <div className="follow-up-head">
+        <h3 className="ai-heading">Ask about this</h3>
+        {chatId !== null && started && <a className="btn-link" href={`#/ask/${chatId}`}>Open in Ask AI</a>}
+      </div>
+      {started || error ? (
+        <ChatThread chat={chat} live={live} error={error} />
       ) : (
         <div className="chips">
           {suggestions.map((q) => (
@@ -129,12 +85,14 @@ export function FollowUpChat({
           onChange={(e) => setDraft(e.target.value)}
           placeholder={online ? "Ask a follow-up…" : "The AI is offline right now"}
           disabled={!online}
-          maxLength={500}
+          maxLength={4000}
           aria-label="Follow-up question about this analysis"
         />
-        <button className="btn btn-primary" type="submit" disabled={!online || busy || !draft.trim()}>
-          {busy ? "Asking…" : "Ask"}
-        </button>
+        {live ? (
+          <button className="btn" type="button" onClick={() => stopAnswer(chatId!)}>Stop</button>
+        ) : (
+          <button className="btn btn-primary" type="submit" disabled={!online || !draft.trim()}>Ask</button>
+        )}
       </form>
     </div>
   );

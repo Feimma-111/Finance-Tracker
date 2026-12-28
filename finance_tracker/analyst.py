@@ -26,7 +26,7 @@ import urllib.request
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
 from .models import (
     GOLD_SYMBOL,
@@ -239,8 +239,28 @@ def _cap_lines(store: Store, month: str, today: date, spent: Dict[str, int], onl
     return lines
 
 
-def month_facts(store: Store, month: str, today: date) -> str:
-    """Everything the model is told about ``month``, as plain text."""
+def _since_last_month(before: str, spent: Dict[str, int], spent_before: Dict[str, int],
+                      tag: Callable[[str], str]) -> List[str]:
+    """This month's total next to the month before's, and the categories that
+    changed most, sorted here because small models pick the wrong "biggest"."""
+    name = f"{date(int(before[:4]), int(before[5:]), 1):%B %Y}"
+    total, total_before = sum(spent.values()), sum(spent_before.values())
+    lines = [f"The month before, {name} (the whole month): {format_money(total_before)}. "
+             f"This month compared with it: {_change(total, total_before)}"]
+    changes = {c: spent.get(c, 0) - spent_before.get(c, 0) for c in {**spent, **spent_before}}
+    biggest = sorted((c for c in changes if changes[c]), key=lambda c: (-abs(changes[c]), c))[:4]
+    if biggest:
+        lines.append(f"What changed most from {name}, biggest change first:")
+        for c in biggest:
+            lines.append(f"- {c}: {_change(spent.get(c, 0), spent_before.get(c, 0))} "
+                         f"({format_money(spent_before.get(c, 0))} then, {format_money(spent.get(c, 0))} this month){tag(c)}")
+    return lines
+
+
+def month_facts(store: Store, month: str, today: date, *, for_chat: bool = False) -> str:
+    """Everything the model is told about ``month``, as plain text. ``for_chat``
+    adds what changed from the month before: people ask about it, but writing
+    a review from two comparisons at once, small models mix them up."""
     lines: List[str] = [_month_header(month, today)]
 
     spent_rows = store.totals_by_category(Kind.EXPENSE, month=month)
@@ -321,6 +341,10 @@ def month_facts(store: Store, month: str, today: date) -> str:
             lines.append("Spending by category:")
             for name, cents in spent_rows:
                 lines.append(f"- {name}: {format_money(cents)} ({cents / spent * 100:.0f}% of spending){tag(name)}")
+
+    if previous and for_chat:
+        lines.append("")
+        lines.extend(_since_last_month(previous[0], dict(spent_rows), history[previous[0]], tag))
 
     caps = _cap_lines(store, month, today, dict(spent_rows))
     if caps:
@@ -854,6 +878,10 @@ def savings_facts(store: Store, service: PriceService, today: date) -> str:
             + f". That's about {format_money(estimate)} a month take-home "
               f"({format_money(take_home_hourly)} an hour after tax)."
         )
+        more = [f"{n} more {'hour' if n == 1 else 'hours'} a week would add about "
+                f"{format_money(monthly_pay_cents(pay['hourly'], n, pay['tax']))} a month"
+                for n in (1, 5, 10)]
+        lines.append(f"Working more, take-home (worked out by the app): {'; '.join(more)}.")
     if estimate is None:
         lines.append("")
         lines.append("Your hourly pay isn't set in Settings, so only recorded income is used.")
@@ -951,8 +979,12 @@ def savings_facts(store: Store, service: PriceService, today: date) -> str:
                 totals[n] = totals.get(n, 0) + c
         biggest = sorted(totals.items(), key=lambda kv: -kv[1])[:4]
         if biggest:
+            def work(cents: int) -> str:
+                return f" (about {cents / take_home_hourly:.1f} hours of work)" if take_home_hourly else ""
+
+            averages = [(n, round(c / len(months))) for n, c in biggest]
             lines.append("Biggest categories you control (average a month): " + ", ".join(
-                f"{n} {format_money(round(c / len(months)))}" for n, c in biggest))
+                f"{n} {format_money(cents)}{work(cents)}" for n, cents in averages))
         surplus = best
     else:
         lines.append("There are no complete months recorded yet to average.")
@@ -1138,19 +1170,27 @@ def normalize_url(url: str) -> str:
     return url
 
 
+# How much text the model reads at once, in tokens. Ollama's default is
+# smaller, and it quietly drops the start of a longer request (the rules and
+# facts). A chat needs room for the facts, the lookup tools and the
+# conversation. Every request asks for the same size, so Ollama never has to
+# reload the model between a review and a chat.
+CONTEXT_TOKENS = 8192
+
+
 class OllamaClient:
     def __init__(self, base_url: str, *, timeout: float = 240.0) -> None:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
 
-    def _request(self, path: str, body: Optional[Dict[str, Any]] = None, timeout: Optional[float] = None) -> Any:
+    def _open(self, path: str, body: Optional[Dict[str, Any]] = None, timeout: Optional[float] = None) -> Any:
+        """The response, still open (the caller reads and closes it)."""
         data = json.dumps(body).encode() if body is not None else None
         request = urllib.request.Request(
             self.base_url + path, data=data, headers={"Content-Type": "application/json"}
         )
         try:
-            with urllib.request.urlopen(request, timeout=timeout or self.timeout) as response:
-                return json.load(response)
+            return urllib.request.urlopen(request, timeout=timeout or self.timeout)
         except urllib.error.HTTPError as exc:
             detail = ""
             try:
@@ -1160,8 +1200,16 @@ class OllamaClient:
             raise AIError(detail or f"Ollama returned HTTP {exc.code}") from exc
         except (urllib.error.URLError, OSError) as exc:
             raise AIUnavailable(f"can't reach {self.base_url}") from exc
+
+    def _request(self, path: str, body: Optional[Dict[str, Any]] = None, timeout: Optional[float] = None) -> Any:
+        response = self._open(path, body, timeout)
+        try:
+            with response:
+                return json.load(response)
         except ValueError as exc:
             raise AIError("Ollama sent a response that wasn't JSON") from exc
+        except OSError as exc:
+            raise AIUnavailable(f"lost the connection to {self.base_url}") from exc
 
     def models(self) -> List[str]:
         """Installed models, best first (see ``model_list``)."""
@@ -1184,6 +1232,7 @@ class OllamaClient:
         # Thinking mode is off: every number is computed by the app, so the
         # model only has to describe them or pick a tool, which is ~3x faster.
         body = {"stream": False, "think": False, **body}
+        body["options"] = {"num_ctx": CONTEXT_TOKENS, **body.get("options", {})}
         try:
             payload = self._request("/api/chat", body)
         except AIError as exc:
@@ -1242,14 +1291,42 @@ class OllamaClient:
         review = parse_holdings_review(message.get("content", ""))
         return {**review, **check_not_copied({k: review[k] for k in ("holdings", "market", "keep_in_mind")}, facts)}
 
-    def chat(self, model: str, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]]) -> Dict[str, Any]:
-        """One step of a tool-using conversation; returns the model's message."""
-        return self._chat({
-            "model": model,
-            "messages": messages,
-            "tools": tools,
-            "options": {"temperature": 0.2},
-        })
+    def chat_stream(self, model: str, messages: List[Dict[str, Any]],
+                    tools: List[Dict[str, Any]]) -> Iterator[Dict[str, Any]]:
+        """One step of a tool-using conversation, as the model writes it:
+        pieces of text ({"content": ...}) and the lookups it asks for
+        ({"tool_calls": [...]})."""
+        body: Dict[str, Any] = {
+            "model": model, "messages": messages, "tools": tools, "stream": True, "think": False,
+            "options": {"temperature": 0.2, "num_ctx": CONTEXT_TOKENS},
+        }
+        try:
+            response = self._open("/api/chat", body)
+        except AIError as exc:
+            if "think" not in str(exc).lower():
+                raise
+            body.pop("think")  # older models don't accept the setting at all
+            response = self._open("/api/chat", body)
+        with response:
+            try:
+                for line in response:
+                    if not line.strip():
+                        continue
+                    try:
+                        chunk = json.loads(line)
+                    except ValueError as exc:
+                        raise AIError("Ollama sent a response that wasn't JSON") from exc
+                    if chunk.get("error"):
+                        raise AIError(str(chunk["error"]))
+                    message = chunk.get("message") or {}
+                    if message.get("content"):
+                        yield {"content": message["content"]}
+                    if message.get("tool_calls"):
+                        yield {"tool_calls": message["tool_calls"]}
+                    if chunk.get("done"):
+                        return
+            except OSError as exc:
+                raise AIUnavailable(f"lost the connection to {self.base_url}") from exc
 
 
 def _plain(text: str) -> str:

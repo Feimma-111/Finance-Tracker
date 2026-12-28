@@ -1,4 +1,4 @@
-"""Ask questions about your money, answered by the model on your PC.
+"""Chats about your money, answered by the model on your PC.
 
 The model never sees your raw database and never does arithmetic. Instead it
 gets a small set of read-only *tools* -- "total spending between two dates",
@@ -10,6 +10,10 @@ gets a small set of read-only *tools* -- "total spending between two dates",
 Every number in a tool result is computed here. As a final safety net,
 ``unverified_numbers`` checks that every dollar amount and percentage in the
 answer actually appeared in a tool result; anything else is flagged in the UI.
+
+The model remembers nothing between requests, so ``converse`` sends it the chat
+so far with each question and, for a chat about something it wrote earlier (a
+review), that text and the facts behind it.
 """
 
 from __future__ import annotations
@@ -19,34 +23,56 @@ import json
 import re
 from datetime import date
 from decimal import Decimal
-from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
 
 from .models import HOME_CURRENCY, Frequency, Kind, format_amount, format_money, month_of, shift_month, to_home_cents
 from .paycheck import describe_pay_schedule, describe_paycheck, next_paycheck
 from .store import Store
 
 MAX_TOOL_ROUNDS = 6
-MAX_HISTORY_MESSAGES = 6
+MAX_HISTORY_CHARS = 6000  # of the conversation so far, sent along with each question
+MAX_MESSAGE_CHARS = 2500  # of any one earlier message (the model's memory is limited)
+# Of everything sent, not counting the tools' descriptions. Past this the oldest
+# messages are dropped, leaving room in the model's memory (analyst.CONTEXT_TOKENS)
+# for the answer: when it overflows, Ollama cuts the start off without saying so.
+MAX_PROMPT_CHARS = 13000
 MAX_MONTHS = 36
 
 SYSTEM_PROMPT = """\
-You answer questions about the user's personal finances, using ONLY the tools \
-provided to look up their data. Today is {today} ({weekday}). The current month \
+You answer questions about the user's personal finances, using ONLY {source}. Today is {today} ({weekday}). The current month \
 is {month}. Their records start on {first}.
 
 Rules:
-- Always call a tool to get numbers. Never guess, and never do arithmetic \
+- {numbers} Never guess, and never do arithmetic \
 yourself: for differences or comparisons use compare_spending, for averages use \
 monthly_spending, for monthly costs of subscriptions use recurring_charges.
-- Quote dollar amounts and percentages exactly as the tools return them.
+- Quote dollar amounts and percentages exactly as they are given to you.
 - Turn relative dates into exact ones: "since August" means {year}-08-01 to \
 {today}; "last month" means all of {last_month}; "this year" means {year}-01-01 \
 to {today}.
+- This is a conversation. In a follow-up, "that", "then" and "the month before" \
+are relative to what was just discussed: if the last answer was about \
+{last_month}, "the month before" is {month_before}.
 - Category names come from list_categories; match the user's words to them.
+- The user can't see or use the tools, so never mention them or suggest one: \
+look it up yourself.
 - If the data can't answer the question, say so plainly.{covered}{paycheck}
 - Be brief: one to four sentences, or a short list.
 - Do not recommend specific investments, securities, or financial products.
 """
+
+# Where answers come from: the lookup tools, or for a chat about something the
+# AI wrote, the facts behind that first (told to always use a tool, models
+# ignore the facts they were given).
+FROM_TOOLS = {
+    "source": "the tools provided to look up their data",
+    "numbers": "Always call a tool to get numbers.",
+}
+FROM_FACTS = {
+    "source": "the facts below and the tools provided to look up more of their data",
+    "numbers": "Look for the answer in the facts below first: they are exact. Call a tool only for "
+               "something they don't cover.",
+}
 
 
 def _date_param(description: str) -> Dict[str, str]:
@@ -126,7 +152,22 @@ TOOLS: List[Dict[str, Any]] = [
         "description": "Recorded net worth: the latest value and the change since a starting date.",
         "parameters": {"type": "object", "properties": {"since": _date_param("Optional starting date")}},
     }},
+    {"type": "function", "function": {
+        "name": "investments",
+        "description": "The user's investments (stocks, crypto, gold): what each is worth, its share, gains and recent "
+                       "changes, plus the market's moves and headlines.",
+        "parameters": {"type": "object", "properties": {}},
+    }},
+    {"type": "function", "function": {
+        "name": "savings_and_goals",
+        "description": "The user's pay, what they typically earn, spend and can save per month, and their savings "
+                       "goals: progress, what each needs per month, and whether it's on track.",
+        "parameters": {"type": "object", "properties": {}},
+    }},
 ]
+
+# Lookups that return a whole fact sheet (see analyst.py), written when asked for.
+Sheets = Dict[str, Callable[[], str]]
 
 
 class ToolError(ValueError):
@@ -137,9 +178,10 @@ class ToolError(ValueError):
 
 
 class Tools:
-    def __init__(self, store: Store, today: date) -> None:
+    def __init__(self, store: Store, today: date, sheets: Optional[Sheets] = None) -> None:
         self.store = store
         self.today = today
+        self.sheets = sheets or {}
         self.covered, self.covered_note = store.covered_categories()
 
     def _covered_cents(self, first: date, last: date) -> int:
@@ -195,6 +237,20 @@ class Tools:
     def _label(first: date, last: date) -> str:
         return f"{first.isoformat()} to {last.isoformat()}"
 
+    @classmethod
+    def _name(cls, first: date, last: date) -> str:
+        """'September 2026' for a whole month, else the dates."""
+        if first.day == 1 and last == date(first.year, first.month, calendar.monthrange(first.year, first.month)[1]):
+            return f"{first:%B} {first.year}"
+        return cls._label(first, last)
+
+    @staticmethod
+    def _difference(diff: int, second: str, first: str) -> str:
+        """Which period spent more, by name: models mix up 'first' and 'second'."""
+        if diff == 0:
+            return "the same"
+        return f"{format_money(abs(diff))} {'more' if diff > 0 else 'less'} in {second} than in {first}"
+
     # -- the tools
 
     def tool_list_categories(self) -> Dict[str, Any]:
@@ -249,12 +305,12 @@ class Tools:
         a, _ = self.store.total_between(Kind.EXPENSE, a_first, a_last, category=name)
         b, _ = self.store.total_between(Kind.EXPENSE, b_first, b_last, category=name)
         diff = b - a
+        a_name, b_name = self._name(a_first, a_last), self._name(b_first, b_last)
         result: Dict[str, Any] = {
             "category": name or "all categories",
             "first_period": {"period": self._label(a_first, a_last), "total": format_money(a)},
             "second_period": {"period": self._label(b_first, b_last), "total": format_money(b)},
-            "difference": "the same" if diff == 0 else
-                          f"{format_money(abs(diff))} {'more' if diff > 0 else 'less'} in the second period",
+            "difference": self._difference(diff, b_name, a_name),
         }
         if a:
             result["percent_change"] = f"{diff / a * 100:+.1f}%"
@@ -264,9 +320,7 @@ class Tools:
             result["first_period"]["spending_you_control"] = format_money(ca)
             result["second_period"]["spending_you_control"] = format_money(cb)
             d = cb - ca
-            result["spending_you_control_difference"] = (
-                "the same" if d == 0 else f"{format_money(abs(d))} {'more' if d > 0 else 'less'} in the second period"
-            )
+            result["spending_you_control_difference"] = self._difference(d, b_name, a_name)
             if ca:
                 result["spending_you_control_percent_change"] = f"{d / ca * 100:+.1f}%"
         elif name in self.covered:
@@ -377,6 +431,17 @@ class Tools:
                 result["change"] = f"{'up' if change >= 0 else 'down'} {format_money(abs(change))}"
         return result
 
+    def _sheet(self, name: str) -> Dict[str, Any]:
+        if name not in self.sheets:
+            raise ToolError("this isn't available right now")
+        return {"facts": self.sheets[name]()}
+
+    def tool_investments(self) -> Dict[str, Any]:
+        return self._sheet("investments")
+
+    def tool_savings_and_goals(self) -> Dict[str, Any]:
+        return self._sheet("savings_and_goals")
+
 
 # ---------------------------------------------------------- the conversation
 
@@ -394,9 +459,11 @@ def pay_schedule_line(store: Store, today: date) -> Optional[str]:
     return describe_pay_schedule(store, today, store.fx_rate(currency, today))
 
 
-def system_prompt(store: Store, today: date, paycheck: Optional[str] = None, pay: Optional[str] = None) -> str:
+def system_prompt(store: Store, today: date, paycheck: Optional[str] = None, pay: Optional[str] = None,
+                  has_facts: bool = False) -> str:
     """``paycheck`` is ``upcoming_paycheck``'s line: money on its way that no tool can see.
-    ``pay`` is ``pay_schedule_line``'s: how often the user is paid."""
+    ``pay`` is ``pay_schedule_line``'s: how often the user is paid. ``has_facts``: a fact
+    sheet follows, to be used before any tool."""
     earliest = store.first_transaction_date()
     covered, note = store.covered_categories()
     covered_rule = (
@@ -413,8 +480,9 @@ def system_prompt(store: Store, today: date, paycheck: Optional[str] = None, pay
         "think per paycheck, and remember a month with an extra paycheck shows more income."
     ) if pay else ""
     return SYSTEM_PROMPT.format(
+        **(FROM_FACTS if has_facts else FROM_TOOLS),
         today=today.isoformat(), weekday=f"{today:%A}", month=month_of(today), year=today.year,
-        last_month=shift_month(month_of(today), -1),
+        last_month=shift_month(month_of(today), -1), month_before=shift_month(month_of(today), -2),
         first=earliest.isoformat() if earliest else "today (no data yet)",
         covered=covered_rule,
         paycheck=pay_rule + paycheck_rule,
@@ -422,50 +490,112 @@ def system_prompt(store: Store, today: date, paycheck: Optional[str] = None, pay
 
 
 CONTEXT_PROMPT = """\
-The user is asking follow-up questions about an analysis the app showed them. \
-These facts were computed by the app and are exact, so you may quote them \
-directly. For anything they don't cover, use the tools.
+This chat is about something the app's AI wrote for the user earlier:
+
+{analysis}
+
+The user may question it, ask why, or ask for more. These are the facts it was \
+written from. The app computed them and they are exact, so quote them directly:
 
 {context}"""
 
 
-def ask(
+class NoAnswer(Exception):
+    """The model kept looking things up, or wrote nothing."""
+
+
+# One step of the model: pieces of its reply as it writes them, {"content": text}
+# and {"tool_calls": [...]}. OllamaClient.chat_stream is one.
+ChatStep = Callable[[List[Dict[str, Any]], List[Dict[str, Any]]], Iterable[Dict[str, Any]]]
+
+
+def _recent(history: Sequence[Dict[str, Any]]) -> List[Dict[str, str]]:
+    """As much of the end of the conversation as fits, starting on a question."""
+    kept: List[Dict[str, str]] = []
+    used = 0
+    for turn in reversed(history):
+        if turn.get("role") not in ("user", "assistant") or not turn.get("content"):
+            continue
+        content = str(turn["content"])[:MAX_MESSAGE_CHARS]
+        if used + len(content) > MAX_HISTORY_CHARS:
+            break
+        kept.insert(0, {"role": turn["role"], "content": content})
+        used += len(content)
+    while kept and kept[0]["role"] != "user":
+        kept.pop(0)
+    return kept
+
+
+def converse(
     store: Store,
     today: date,
     question: str,
-    chat: Callable[[List[Dict[str, Any]], List[Dict[str, Any]]], Dict[str, Any]],
-    history: Sequence[Dict[str, str]] = (),
-    context: Optional[str] = None,
-) -> Dict[str, Any]:
-    """Run the question -> tools -> answer loop. ``chat`` sends messages to the model.
+    chat: ChatStep,
+    history: Sequence[Dict[str, Any]] = (),
+    context: str = "",
+    analysis: str = "",
+    sheets: Optional[Sheets] = None,
+) -> Iterator[Dict[str, Any]]:
+    """Answer one question in a chat: question -> lookups -> answer.
 
-    ``context`` is an app-computed fact sheet the conversation is about (e.g.
-    the one behind "AI on these categories"). Its numbers count as checked.
+    ``history`` is the chat so far (saved messages: role, content and, for
+    answers, the lookups behind them). ``analysis`` is what the AI wrote that
+    the chat is about, and ``context`` the app-computed facts behind it.
+    ``sheets`` writes the fact sheets the model can ask for.
+
+    Yields, as they happen: {"delta": text} while the answer is written;
+    {"restart": True} when what was written turns out not to be the answer
+    (the model wants a lookup first); {"step": lookup} for each lookup. The
+    last thing yielded is {"answer", "steps", "unverified"}. Raises NoAnswer
+    when the model doesn't get to an answer.
+
+    Numbers count as checked when a lookup returned them (in this answer or
+    an earlier one), or they're in the facts, the paycheck lines, or what the
+    user wrote.
     """
-    tools = Tools(store, today)
+    tools = Tools(store, today, sheets)
     paycheck = upcoming_paycheck(store, today)
     pay = pay_schedule_line(store, today)
-    messages: List[Dict[str, Any]] = [{"role": "system", "content": system_prompt(store, today, paycheck, pay)}]
-    if context:
-        messages.append({"role": "system", "content": CONTEXT_PROMPT.format(context=context)})
-    for turn in list(history)[-MAX_HISTORY_MESSAGES:]:
-        if turn.get("role") in ("user", "assistant") and turn.get("content"):
-            messages.append({"role": turn["role"], "content": str(turn["content"])[:2000]})
+    messages: List[Dict[str, Any]] = [{"role": "system", "content": system_prompt(
+        store, today, paycheck, pay, has_facts=bool(context))}]
+    if analysis or context:
+        messages.append({"role": "system", "content": CONTEXT_PROMPT.format(
+            analysis=analysis[:MAX_MESSAGE_CHARS], context=context or "(no facts were saved)")})
+    start = len(messages)  # where the conversation so far begins
+    recent = _recent(history)
+    messages += recent
     messages.append({"role": "user", "content": question})
+    turns = len(recent)
+
+    earlier_steps = [step for turn in history for step in turn.get("steps") or []]
+    said = [str(turn.get("content", "")) for turn in history if turn.get("role") == "user"]
+    checked = "\n".join(text for text in (context, paycheck, pay, *said, question) if text)
 
     steps: List[Dict[str, Any]] = []
     for _ in range(MAX_TOOL_ROUNDS):
-        reply = chat(messages, TOOLS)
-        calls = reply.get("tool_calls") or []
+        while turns and sum(len(m["content"]) for m in messages) > MAX_PROMPT_CHARS:
+            # A question goes with its answer, so what's left starts on a question.
+            dropped = min(2, turns)
+            del messages[start:start + dropped]
+            turns -= dropped
+        written: List[str] = []
+        calls: List[Dict[str, Any]] = []
+        for piece in chat(messages, TOOLS):
+            if piece.get("content"):
+                written.append(piece["content"])
+                yield {"delta": piece["content"]}
+            calls.extend(piece.get("tool_calls") or [])
+        text = "".join(written)
         if not calls:
-            answer = (reply.get("content") or "").strip()
+            answer = text.strip()
             if not answer:
                 break
-            # The paycheck's numbers were worked out by the app too, so they count as checked.
-            checked = "\n".join(text for text in (context, paycheck, pay) if text)
-            return {"answer": answer, "steps": steps,
-                    "unverified": unverified_numbers(answer, steps, extra=checked)}
-        messages.append({"role": "assistant", "content": reply.get("content") or "", "tool_calls": calls})
+            yield {"answer": answer, "steps": steps,
+                   "unverified": unverified_numbers(answer, earlier_steps + steps, extra=checked)}
+            return
+        if text.strip():
+            yield {"restart": True}
+        messages.append({"role": "assistant", "content": text, "tool_calls": calls})
         for call in calls:
             function = call.get("function", {})
             name = function.get("name", "")
@@ -476,10 +606,11 @@ def ask(
                 except ValueError:
                     arguments = {}
             result = tools.run(name, arguments)
-            steps.append({"tool": name, "arguments": arguments, "result": result})
+            step = {"tool": name, "arguments": arguments, "result": result}
+            steps.append(step)
+            yield {"step": step}
             messages.append({"role": "tool", "tool_name": name, "content": json.dumps(result)})
-    return {"answer": "Sorry, I couldn't work that out. Try asking in a different way.",
-            "steps": steps, "unverified": []}
+    raise NoAnswer("the AI couldn't work that out. Try asking in a different way")
 
 
 # --------------------------------------------------------- number checking

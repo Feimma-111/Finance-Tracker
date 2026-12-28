@@ -33,7 +33,7 @@ try:
 except ImportError:
     TestClient = None
 
-from tests.support import sign_in
+from tests.support import ask_in_chat, sign_in
 from tests.test_prices import FakeProvider
 
 TODAY = date(2026, 11, 22)
@@ -71,6 +71,18 @@ class FactSheetTests(unittest.TestCase):
         self.assertIn("- Health: $0.00 this month | $25.00 | none yet", facts)
         self.assertIn("- Nov 08: Concert (Fun) $150.00", facts)
         self.assertIn("- Netflix (Subscriptions): $15.49 monthly", facts)
+
+    def test_what_changed_from_the_month_before(self):
+        facts = month_facts(self.store, "2026-11", TODAY, for_chat=True)
+        # October: $300 groceries + $50 gym. The biggest change comes first, up or down.
+        self.assertIn(
+            "The month before, October 2026 (the whole month): $350.00. This month compared with it: about the same\n"
+            "What changed most from October 2026, biggest change first:\n"
+            "- Fun: $150.00 more ($0.00 then, $150.00 this month)\n"
+            "- Groceries: $100.00 less (-33.3%) ($300.00 then, $200.00 this month)\n"
+            "- Health: $50.00 less (-100.0%) ($50.00 then, $0.00 this month)\n", facts)
+        self.assertNotIn("The month before", month_facts(self.store, "2026-09", TODAY, for_chat=True))  # the first month
+        self.assertNotIn("The month before", month_facts(self.store, "2026-11", TODAY))  # a review compares with the average
 
     def test_one_off_categories_are_not_called_usual(self):
         # Adding August makes 3 previous months. Travel and Health each appear
@@ -409,10 +421,10 @@ class FakeAI:
         FakeAI.seen.append((model, facts))
         return {"headline": "Steady.", "holdings": ["a"], "market": ["b"], "keep_in_mind": ["c"]}
 
-    def chat(self, model, messages, tools):
+    def chat_stream(self, model, messages, tools):
         if FakeAI.no_tools:  # what Ollama says for a model like llama3
             raise AIError(f"registry.ollama.ai/library/{model} does not support tools")
-        return {"content": "About $50."}
+        yield {"content": "About $50."}
 
 
 @unittest.skipIf(TestClient is None, "install requirements.txt to test the web API")
@@ -595,10 +607,10 @@ class AnalystApiTests(unittest.TestCase):
         FakeAI.no_tools = True
         self.client.put("/api/settings", json={"ai_url": "http://pc:11434"})
         FakeAI.down.add("http://pc:11434")
-        answer = self.client.post("/api/ai/ask", json={"question": "How much on groceries?"})
-        self.assertEqual(answer.status_code, 409)
-        self.assertIn("qwen3.5:latest can't use the lookup tools", answer.json()["detail"])
-        self.assertIn("On the backup computer, run: ollama pull", answer.json()["detail"])
+        events, answer = ask_in_chat(self.client, "How much on groceries?")
+        self.assertIsNone(answer)
+        self.assertIn("qwen3.5:latest can't use the lookup tools", events[-1]["error"])
+        self.assertIn("On the backup computer, run: ollama pull", events[-1]["error"])
 
     def test_changed_at_moves_when_data_changes(self):
         changed = lambda: self.client.get("/api/ai/changed").json()["changed_at"]  # noqa: E731

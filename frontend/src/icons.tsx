@@ -108,6 +108,12 @@ export const TabIcons = {
       <path {...stroke} d="M3 20h18M6 16v-5M11 16V8M16 16v-3M20 16V5" />
     </svg>
   ),
+  ask: (
+    <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true">
+      <path {...stroke} d="M20 11.5c0 4-3.6 7-8 7-1.1 0-2.2-.2-3.1-.5L4 19.5l1.3-3.6C4.5 14.7 4 13.2 4 11.5c0-4 3.6-7 8-7s8 3 8 7z" />
+      <path {...stroke} d="M8.5 10.5h7M8.5 13.5h4.5" />
+    </svg>
+  ),
   settings: (
     <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true">
       <circle {...stroke} cx="12" cy="12" r="3" />

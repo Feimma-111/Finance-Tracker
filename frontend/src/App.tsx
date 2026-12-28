@@ -10,16 +10,18 @@ import { UpdateNotice } from "./components/UpdateNotice";
 import { currencySymbol, displayCurrency, displayRate, setDisplayCurrency } from "./format";
 import { applyTheme, useAsync, type ThemeChoice } from "./hooks";
 import { TabIcons } from "./icons";
+import { Ask } from "./pages/Ask";
 import { Dashboard } from "./pages/Dashboard";
 import { Holdings } from "./pages/Holdings";
 import { Settings } from "./pages/Settings";
 import { Transactions } from "./pages/Transactions";
 
-type Page = "dashboard" | "transactions" | "holdings" | "settings";
+type Page = "dashboard" | "transactions" | "holdings" | "ask" | "settings";
 const PAGES: { id: Page; label: string; short: string }[] = [
   { id: "dashboard", label: "Dashboard", short: "Home" },
   { id: "transactions", label: "Transactions", short: "Activity" },
   { id: "holdings", label: "Holdings", short: "Net worth" },
+  { id: "ask", label: "Ask AI", short: "Ask AI" },
   { id: "settings", label: "Settings", short: "Settings" },
 ];
 
@@ -28,10 +30,10 @@ function greeting(): string {
   return hour < 5 ? "Good evening" : hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
 }
 
-// The page lives in the URL hash (#/holdings), so refreshing or bookmarking
-// keeps your place without needing a router library.
+// The page lives in the URL hash (#/holdings, or #/ask/12 for one chat), so
+// refreshing or bookmarking keeps your place without needing a router library.
 function pageFromHash(): Page {
-  const id = window.location.hash.replace(/^#\/?/, "");
+  const id = window.location.hash.replace(/^#\/?/, "").split("/")[0];
   return PAGES.some((p) => p.id === id) ? (id as Page) : "dashboard";
 }
 
@@ -213,6 +215,7 @@ function MainApp() {
         {page === "dashboard" && <Dashboard version={version} onChanged={onChanged} />}
         {page === "transactions" && <Transactions version={version} onChanged={onChanged} />}
         {page === "holdings" && <Holdings version={version} onChanged={onChanged} />}
+        {page === "ask" && <Ask version={version} />}
         {page === "settings" && (
           <Settings
             name={profile.data.name}

@@ -19,7 +19,7 @@ try:
 except ImportError:
     TestClient = None
 
-from tests.support import sign_in
+from tests.support import ask_in_chat, sign_in
 from tests.test_prices import FakeProvider
 
 TODAY = date(2026, 11, 22)
@@ -65,6 +65,9 @@ class SavingsFactsTests(unittest.TestCase):
         facts = savings_facts(self.store, PriceService(self.store, FakeProvider({})), TODAY)
         self.assertIn("Your pay: $18.50 an hour, about 20 hours a week, with about 7% taken out for taxes. "
                       "That's about $1,491.10 a month take-home ($17.21 an hour after tax).", facts)
+        # $18.50 x 5 hours x 52 weeks / 12, less 7%
+        self.assertIn("5 more hours a week would add about $372.78 a month", facts)
+        self.assertRegex(facts, r"Biggest categories you control \(average a month\): .*\$[\d.,]+ \(about [\d.]+ hours of work\)")
         self.assertIn("Income recorded in the last 3 complete month(s): Aug $1,500.00, Sep $1,500.00, "
                       "Oct $1,500.00; average $1,500.00.", facts)
         self.assertIn("Spending you control in those months: average $400.00 (costs covered by someone else "
@@ -261,9 +264,9 @@ class FakeAI:
     def review(self, model, facts, focus=False):
         return Review("h", ["o"], ["s"])
 
-    def chat(self, model, messages, tools):
-        FakeAI.sent.append(messages)
-        return {"content": "The Japan trip needs $151.35 a month."}
+    def chat_stream(self, model, messages, tools):
+        FakeAI.sent.append(list(messages))
+        yield {"content": "The Japan trip needs $151.35 a month."}
 
 
 @unittest.skipIf(TestClient is None, "install requirements.txt to test the web API")
@@ -340,8 +343,12 @@ class GoalApiTests(unittest.TestCase):
         self.assertEqual(check["review"]["headline"], "You can save about $1,100 a month.")
         self.assertIn("Your pay: $18.50 an hour", check["facts"])
 
-        follow_up = c.post("/api/ai/ask", json={"question": "How long for Japan?", "savings": True})
-        self.assertEqual(follow_up.status_code, 200)
+        # Asking about it: the chat keeps the check and its facts.
+        _, answer = ask_in_chat(c, "How long for Japan?", about={
+            "kind": "savings", "key": f"savings:{check['created_at']}", "title": "Savings check",
+            "analysis": check["review"]["headline"], "facts": check["facts"], "model": check["model"]})
+        self.assertEqual(answer["content"], "The Japan trip needs $151.35 a month.")
+        self.assertIn("You can save about $1,100 a month.", FakeAI.sent[-1][1]["content"])
         self.assertIn("Your pay: $18.50 an hour", FakeAI.sent[-1][1]["content"])
 
         cleared = c.put("/api/settings", json={"income_hourly": ""}).json()["income"]

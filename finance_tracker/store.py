@@ -252,8 +252,36 @@ SCHEMA_V12 = """
 ALTER TABLE holdings ADD COLUMN due_day INTEGER;                    -- a card's payment due day (1-31)
 """
 
+# Version 13: saved chats with the AI. A chat can be about something the AI
+# wrote (a review, a savings or holdings check): it keeps that analysis and the
+# fact sheet behind it, so the conversation picks up where it left off.
+SCHEMA_V13 = """
+CREATE TABLE chats (
+    id          INTEGER PRIMARY KEY,
+    title       TEXT NOT NULL,
+    kind        TEXT NOT NULL DEFAULT 'ask',     -- ask | review | focus | savings | holdings
+    about_key   TEXT UNIQUE,                     -- the analysis it's about: one chat each
+    analysis    TEXT NOT NULL DEFAULT '',        -- what the AI wrote, which the chat continues
+    context     TEXT NOT NULL DEFAULT '',        -- the facts that analysis was written from
+    model       TEXT NOT NULL DEFAULT '',        -- the model that wrote the analysis
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+CREATE TABLE chat_messages (
+    id          INTEGER PRIMARY KEY,
+    chat_id     INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    role        TEXT NOT NULL,                   -- user | assistant
+    content     TEXT NOT NULL,
+    model       TEXT NOT NULL DEFAULT '',
+    steps       TEXT NOT NULL DEFAULT '[]',      -- JSON: the lookups behind an answer
+    unverified  TEXT NOT NULL DEFAULT '[]',      -- JSON: numbers in it the app didn't work out
+    created_at  TEXT NOT NULL
+);
+CREATE INDEX chat_messages_by_chat ON chat_messages (chat_id, id);
+"""
+
 MIGRATIONS: Tuple[str, ...] = (SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8,
-                               SCHEMA_V9, SCHEMA_V10, SCHEMA_V11, SCHEMA_V12)
+                               SCHEMA_V9, SCHEMA_V10, SCHEMA_V11, SCHEMA_V12, SCHEMA_V13)
 
 # Safety valve: never create more than this many transactions in one catch-up.
 MAX_CATCH_UP = 1000
@@ -1100,6 +1128,85 @@ class Store:
             "review": json.loads(row["review"]),
             "facts": row["facts"],
         }
+
+    # ------------------------------------------------------- chats with the AI
+
+    def list_chats(self) -> List[Dict[str, Any]]:
+        """Every chat that has a question in it, most recently used first."""
+        return [dict(row) for row in self.conn.execute(
+            "SELECT c.id, c.title, c.kind, c.about_key, c.created_at, c.updated_at, "
+            "(SELECT COUNT(*) FROM chat_messages m WHERE m.chat_id = c.id) AS messages "
+            "FROM chats c WHERE EXISTS (SELECT 1 FROM chat_messages m WHERE m.chat_id = c.id) "
+            "ORDER BY c.updated_at DESC, c.id DESC")]
+
+    def get_chat(self, chat_id: int) -> Optional[Dict[str, Any]]:
+        row = self.conn.execute("SELECT * FROM chats WHERE id = ?", (chat_id,)).fetchone()
+        if not row:
+            return None
+        chat = dict(row)
+        chat["messages"] = [
+            {**dict(m), "steps": json.loads(m["steps"]), "unverified": json.loads(m["unverified"])}
+            for m in self.conn.execute(
+                "SELECT id, role, content, model, steps, unverified, created_at FROM chat_messages "
+                "WHERE chat_id = ? ORDER BY id", (chat_id,))
+        ]
+        return chat
+
+    def chat_about(self, about_key: str) -> Optional[int]:
+        row = self.conn.execute("SELECT id FROM chats WHERE about_key = ?", (about_key,)).fetchone()
+        return row["id"] if row else None
+
+    def add_chat(self, title: str = "New chat", *, kind: str = "ask", about_key: Optional[str] = None,
+                 analysis: str = "", context: str = "", model: str = "") -> int:
+        """A new chat; one about an analysis (``about_key``) reuses the chat
+        already started about it."""
+        if about_key:
+            existing = self.chat_about(about_key)
+            if existing:
+                return existing
+        stamp = _utc_now_precise()
+        with self.conn:
+            cursor = self.conn.execute(
+                "INSERT INTO chats (title, kind, about_key, analysis, context, model, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (title, kind, about_key, analysis, context, model, stamp, stamp))
+        return int(cursor.lastrowid)
+
+    def add_exchange(self, chat_id: int, question: str, answer: str, model: str,
+                     steps: List[Dict[str, Any]], unverified: List[str]) -> List[Dict[str, Any]]:
+        """Save a question and its answer together, so a failed answer leaves
+        nothing half-done. The first question names a chat that isn't about
+        an analysis. Returns the two saved messages."""
+        stamp = _utc_now_precise()
+        with self.conn:
+            chat = self.conn.execute("SELECT kind FROM chats WHERE id = ?", (chat_id,)).fetchone()
+            if chat is None:
+                raise KeyError(chat_id)
+            first = not self.conn.execute(
+                "SELECT 1 FROM chat_messages WHERE chat_id = ? LIMIT 1", (chat_id,)).fetchone()
+            asked = self.conn.execute(
+                "INSERT INTO chat_messages (chat_id, role, content, created_at) VALUES (?, 'user', ?, ?)",
+                (chat_id, question, stamp)).lastrowid
+            answered = self.conn.execute(
+                "INSERT INTO chat_messages (chat_id, role, content, model, steps, unverified, created_at) "
+                "VALUES (?, 'assistant', ?, ?, ?, ?, ?)",
+                (chat_id, answer, model, json.dumps(steps), json.dumps(unverified), stamp)).lastrowid
+            if first and chat["kind"] == "ask":
+                title = " ".join(question.split())
+                title = title if len(title) <= 60 else title[:57].rstrip() + "…"
+                self.conn.execute("UPDATE chats SET title = ?, updated_at = ? WHERE id = ?", (title, stamp, chat_id))
+            else:
+                self.conn.execute("UPDATE chats SET updated_at = ? WHERE id = ?", (stamp, chat_id))
+        return [
+            {"id": asked, "role": "user", "content": question, "model": "", "steps": [], "unverified": [],
+             "created_at": stamp},
+            {"id": answered, "role": "assistant", "content": answer, "model": model, "steps": steps,
+             "unverified": unverified, "created_at": stamp},
+        ]
+
+    def delete_chat(self, chat_id: int) -> None:
+        with self.conn:
+            self.conn.execute("DELETE FROM chats WHERE id = ?", (chat_id,))  # its messages go with it
 
     # --------------------------------------------------------------- holdings
 

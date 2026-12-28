@@ -25,7 +25,7 @@ try:
 except ImportError:
     TestClient = None
 
-from tests.support import sign_in
+from tests.support import ask_in_chat, sign_in
 from tests.test_prices import FakeProvider
 
 TODAY = date(2026, 11, 29)  # a Sunday
@@ -231,9 +231,9 @@ class FakeAI:
     def review(self, model, facts, focus=False):
         return Review("h", ["o"], ["s"])
 
-    def chat(self, model, messages, tools):
-        FakeAI.sent.append(messages)
-        return {"content": "Your $612.40 paycheck comes Friday: $16.12 an hour for 38 hours."}
+    def chat_stream(self, model, messages, tools):
+        FakeAI.sent.append(list(messages))
+        yield {"content": "Your $612.40 paycheck comes Friday: $16.12 an hour for 38 hours."}
 
 
 @unittest.skipIf(TestClient is None, "install requirements.txt to test the web API")
@@ -298,14 +298,14 @@ class PaycheckApiTests(unittest.TestCase):
         c.put("/api/paycheck", json={"pay_on": "2026-12-04", "hours": 38, "amount": "612.40"})
         self.assertGreater(c.get("/api/ai/changed").json()["changed_at"], before)  # the savings check is out of date
 
-        answer = c.post("/api/ai/ask", json={"question": "When do I get paid?"}).json()
+        _, answer = ask_in_chat(c, "When do I get paid?")
         system = FakeAI.sent[-1][0]["content"]
         self.assertIn("The user told the app about their next paycheck. Your next paycheck: $612.40 on Friday, "
                       "Dec 4 (in 5 days), for 38 hours of work.", system)
         self.assertEqual(answer["unverified"], [])  # its numbers came from the app
 
         c.delete("/api/paycheck")
-        c.post("/api/ai/ask", json={"question": "When do I get paid?"})
+        ask_in_chat(c, "When do I get paid?")
         self.assertNotIn("next paycheck", FakeAI.sent[-1][0]["content"])
 
     def test_how_often_youre_paid(self):
@@ -327,7 +327,7 @@ class PaycheckApiTests(unittest.TestCase):
         self.assertEqual((goal["per_paycheck_cents"], goal["paychecks_left"]), (12857, 7))
 
         # Questions know it too, and its numbers count as checked.
-        answer = c.post("/api/ai/ask", json={"question": "How much can I spend per paycheck?"}).json()
+        _, answer = ask_in_chat(c, "How much can I spend per paycheck?")
         self.assertIn("How the user is paid: You're paid every two weeks, 26 paychecks a year: about $688.20 "
                       "take-home per paycheck", FakeAI.sent[-1][0]["content"])
         self.assertEqual(answer["unverified"], [])

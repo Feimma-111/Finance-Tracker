@@ -77,7 +77,7 @@ export function ReviewBody({
         {" "}by {model}. AI can make mistakes, and this isn't professional financial advice.
       </p>
       <details className="table-view">
-        <summary>What the AI was shown</summary>
+        <summary>The facts behind this</summary>
         <pre className="ai-facts">{facts}</pre>
       </details>
     </>

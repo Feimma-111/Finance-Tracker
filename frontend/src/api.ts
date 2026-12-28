@@ -134,17 +134,60 @@ export interface AiStatus extends OllamaCheck {
   backup: OllamaCheck | null;
 }
 
-export interface ChatTurn {
-  role: "user" | "assistant";
-  content: string;
+/** One lookup the AI made to answer (the result is left out while it's still answering). */
+export interface ChatStep {
+  tool: string;
+  arguments: Record<string, unknown>;
+  result?: Record<string, unknown>;
 }
 
-export interface AskResult {
-  answer: string;
-  model: string;
-  steps: { tool: string; arguments: Record<string, unknown>; result: Record<string, unknown> }[];
-  unverified: string[]; // numbers in the answer that no tool returned
+export interface ChatMessage {
+  id: number;
+  role: "user" | "assistant";
+  content: string;
+  model: string; // answers: which model wrote it
+  steps: ChatStep[]; // answers: the lookups behind it
+  unverified: string[]; // answers: numbers in it the app didn't work out
+  created_at: string;
 }
+
+/** "ask" is a chat you started; the others continue something the AI wrote. */
+export type ChatKind = "ask" | "review" | "focus" | "savings" | "holdings";
+
+export interface ChatSummary {
+  id: number;
+  title: string;
+  kind: ChatKind;
+  about_key: string | null;
+  created_at: string;
+  updated_at: string;
+  messages: number;
+}
+
+export interface Chat extends Omit<ChatSummary, "messages"> {
+  analysis: string; // what the AI wrote that this chat continues ("" for one you started)
+  context: string; // the facts it was written from
+  model: string;
+  messages: ChatMessage[];
+}
+
+/** Something the AI wrote, to start (or reopen: same key) a chat about it. */
+export interface ChatAbout {
+  kind: Exclude<ChatKind, "ask">;
+  key: string; // one chat per analysis
+  title: string;
+  analysis: string; // what it wrote, as plain text (Markdown is fine)
+  facts: string;
+  model: string;
+}
+
+/** What the server streams back while the AI answers. */
+export type ChatEvent =
+  | { delta: string }
+  | { restart: true }
+  | { step: ChatStep }
+  | { done: true; messages: [ChatMessage, ChatMessage]; chat: Pick<Chat, "id" | "title" | "kind" | "updated_at"> }
+  | { error: string };
 
 export interface ImportMapping {
   date: string | null;
@@ -189,9 +232,6 @@ export interface ReviewText {
   observations: string[];
   suggestions: string[];
 }
-
-/** What a follow-up question is about: the server uses that analysis's facts as context. */
-export type AskAbout = { focus?: { month: string; categories: string[] }; review_month?: string; savings?: boolean };
 
 export interface SavedReview {
   month: string;
@@ -542,21 +582,11 @@ export interface AuthStatus {
   signed_in: boolean;
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const writing = (init?.method ?? "GET") !== "GET";
-  if (writing && offlineSince !== null) {
-    // Showing the saved copy: the Mac isn't answering, so a change would hang, then fail.
-    throw new Error("Your Mac is asleep or offline, so changes can't be saved right now. Try again once it's back.");
-  }
-  let response: Response;
-  try {
-    response = await fetch(path, {
-      ...init,
-      headers: { "Content-Type": "application/json", ...init?.headers },
-    });
-  } catch {
-    throw new Error("Can't reach your Mac. It may be asleep, or the app isn't running on it.");
-  }
+const MAC_AWAY = "Your Mac is asleep or offline, so changes can't be saved right now. Try again once it's back.";
+const NO_MAC = "Can't reach your Mac. It may be asleep, or the app isn't running on it.";
+
+/** Note whether the Mac answered, handle being signed out, and throw if the request failed. */
+async function check(path: string, response: Response): Promise<void> {
   noteConnection(response);
   if (response.status === 401 && !path.startsWith("/api/auth/")) {
     // Signed out (session expired, or locked from another tab): show the lock screen.
@@ -572,8 +602,69 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     }
     throw new ApiError(message, response.status);
   }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const writing = (init?.method ?? "GET") !== "GET";
+  if (writing && offlineSince !== null) {
+    // Showing the saved copy: the Mac isn't answering, so a change would hang, then fail.
+    throw new Error(MAC_AWAY);
+  }
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      ...init,
+      headers: { "Content-Type": "application/json", ...init?.headers },
+    });
+  } catch {
+    throw new Error(NO_MAC);
+  }
+  await check(path, response);
   if (response.status === 204) return undefined as T;
   return response.json() as Promise<T>;
+}
+
+/**
+ * Ask in a chat. The answer comes back a line of JSON at a time while the AI
+ * writes it; each line is handed to ``onEvent`` as it arrives.
+ */
+export async function streamChat(
+  chatId: number, content: string, onEvent: (event: ChatEvent) => void, signal?: AbortSignal,
+): Promise<void> {
+  if (offlineSince !== null) throw new Error(MAC_AWAY);
+  const path = `/api/chats/${chatId}/messages`;
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ content }), signal,
+    });
+  } catch (e) {
+    if ((e as Error).name === "AbortError") throw e;
+    throw new Error(NO_MAC);
+  }
+  await check(path, response);
+  const reader = response.body!.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  const flush = (last: boolean) => {
+    const lines = buffer.split("\n");
+    buffer = last ? "" : lines.pop()!;
+    for (const line of lines) if (line.trim()) onEvent(JSON.parse(line) as ChatEvent);
+  };
+  for (;;) {
+    let chunk: ReadableStreamReadResult<Uint8Array>;
+    try {
+      chunk = await reader.read();
+    } catch (e) {
+      if ((e as Error).name === "AbortError") throw e;
+      throw new Error("Lost the connection to your Mac while the AI was answering. Nothing was saved.");
+    }
+    if (chunk.done) break;
+    buffer += decoder.decode(chunk.value, { stream: true });
+    flush(false);
+  }
+  buffer += decoder.decode();
+  flush(true);
 }
 
 // FastAPI sends either a string, or (for malformed requests) a list of field errors.
@@ -629,8 +720,11 @@ export const api = {
   focusReview: (month: string, categories: string[]) =>
     request<FocusResult>("/api/ai/focus", json("POST", { month, categories })),
   aiChanged: () => request<{ changed_at: string | null }>("/api/ai/changed"),
-  ask: (question: string, history: ChatTurn[], about?: AskAbout) =>
-    request<AskResult>("/api/ai/ask", json("POST", { question, history, ...about })),
+  chats: () => request<ChatSummary[]>("/api/chats"),
+  chat: (id: number) => request<Chat>(`/api/chats/${id}`),
+  chatAbout: (key: string) => request<{ chat: Chat | null }>(`/api/chats/about${query({ key })}`),
+  startChat: (about?: ChatAbout) => request<Chat>("/api/chats", json("POST", about ? { about } : {})),
+  deleteChat: (id: number) => request<void>(`/api/chats/${id}`, { method: "DELETE" }),
 
   recurring: () => request<RecurringRule[]>("/api/recurring"),
   addRecurring: (body: Omit<NewTransaction, "occurred_on"> & { frequency: Frequency; start_on: string }) =>
