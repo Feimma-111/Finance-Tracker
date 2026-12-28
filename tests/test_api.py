@@ -196,6 +196,14 @@ class ApiTests(unittest.TestCase):
         self.assertIn("attachment", response.headers["content-disposition"])
         self.assertIn("2026-11-01,expense,Food,Coffee,4.50", response.text)
 
+    def test_csv_export_defuses_spreadsheet_formulas(self):
+        # A description a spreadsheet would run as a formula is quoted so it
+        # shows as text instead of executing when the file is opened.
+        self.add_tx(description='=HYPERLINK("http://evil","click")')
+        line = [row for row in self.client.get("/api/transactions.csv").text.splitlines()
+                if "HYPERLINK" in row][0]
+        self.assertIn("'=HYPERLINK", line)
+
     # --------------------------------------------------- holdings / net worth
 
     def test_holdings_and_net_worth(self):

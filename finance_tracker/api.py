@@ -152,6 +152,7 @@ from .models import (
     Transfer,
     cents_to_plain,
     check_currency,
+    csv_safe,
     fx_symbol,
     to_home_cents,
     month_of,
@@ -510,8 +511,14 @@ def create_app(
 
     @app.middleware("http")
     async def require_passcode(request: Request, call_next):
-        path = request.url.path
-        if path.startswith("/api/") and not path.startswith("/api/auth/"):
+        # scope["path"] is the real request path from the server. NOT
+        # request.url.path, which Starlette rebuilds from the Host header: a
+        # crafted Host ("x/?") poisons it so it no longer starts with "/api/",
+        # slipping past this check while the route still runs ("BadHost").
+        path = request.scope["path"]
+        guarded = path.startswith("/api/") and not path.startswith("/api/auth/")
+        # The API docs lay out every endpoint; keep them behind the passcode too.
+        if guarded or path in ("/docs", "/redoc", "/openapi.json"):
             with Store(db_path, check_same_thread=False) as store:
                 if not signed_in(request, store):
                     return JSONResponse({"detail": "locked"}, status_code=401)
@@ -530,18 +537,20 @@ def create_app(
     def check_guess(store: Store, code: str) -> None:
         """Verify a passcode guess, enforcing the lockout. Raises HTTPException if wrong."""
         now = datetime.now(timezone.utc)
-        failures, locked_until = store.auth_failures()
+        _, locked_until = store.auth_failures()
         if locked_until and locked_until > now:
             wait = int((locked_until - now).total_seconds()) + 1
             raise HTTPException(429, f"Too many wrong tries. Try again in {wait} seconds.",
                                 headers={"Retry-After": str(wait)})
         stored = store.passcode_hash()
         if stored and auth.verify_passcode(code, stored):
-            store.set_auth_failures(0, None)
+            store.clear_auth_failures()
             return
-        failures += 1
+        # Count the miss atomically, so parallel guesses can't all land on the
+        # same number and keep the lockout from ever triggering.
+        failures = store.register_auth_failure()
         lock = auth.lockout_seconds(failures)
-        store.set_auth_failures(failures, now + timedelta(seconds=lock) if lock else None)
+        store.set_auth_lock(now + timedelta(seconds=lock) if lock else None)
         left = max(auth.FREE_ATTEMPTS - failures, 0)
         message = "Wrong passcode."
         if lock:
@@ -1242,7 +1251,7 @@ def create_app(
         for tx in reversed(store.transactions()):
             writer.writerow([
                 tx.id, tx.occurred_on.isoformat(), tx.kind.value,
-                tx.category, tx.description, cents_to_plain(tx.amount_cents),
+                csv_safe(tx.category), csv_safe(tx.description), cents_to_plain(tx.amount_cents),
                 tx.currency, cents_to_plain(tx.paid_cents),
             ])
         filename = f"transactions-{today().isoformat()}.csv"

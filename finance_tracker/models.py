@@ -335,6 +335,14 @@ def cents_to_plain(cents: int) -> str:
     return f"{sign}{dollars}.{remainder:02d}"
 
 
+def csv_safe(value: str) -> str:
+    """Keep a spreadsheet from running a field as a formula. Excel and Sheets
+    treat a cell starting with = + - @ (or a tab/carriage return) as a formula,
+    so a description like '=HYPERLINK(...)' could execute on open; a leading
+    quote makes them show it as text instead."""
+    return "'" + value if value[:1] in ("=", "+", "-", "@", "\t", "\r") else value
+
+
 # --------------------------------------------------------------------- dates
 
 _DATE_FORMATS = ("%Y-%m-%d", "%Y/%m/%d")

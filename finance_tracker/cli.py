@@ -23,6 +23,7 @@ from .models import (
     Kind,
     Transaction,
     cents_to_plain,
+    csv_safe,
     format_money,
     month_of,
     parse_date,
@@ -468,8 +469,8 @@ class App:
                     tx.id,
                     tx.occurred_on.isoformat(),
                     tx.kind.value,
-                    tx.category,
-                    tx.description,
+                    csv_safe(tx.category),
+                    csv_safe(tx.description),
                     cents_to_plain(tx.amount_cents),
                 ])
         self.out(f"Exported {len(rows)} transactions to {path}")

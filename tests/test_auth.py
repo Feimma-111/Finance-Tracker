@@ -114,6 +114,33 @@ class LockTests(unittest.TestCase):
         with Store(self.db) as store:
             self.assertEqual(store.auth_failures(), (0, None))
 
+    def test_a_crafted_host_header_cannot_bypass_the_lock(self):
+        # A malformed Host once poisoned request.url.path so the middleware
+        # skipped the passcode check (Starlette "BadHost"); the data, and a
+        # whole-database download, were reachable with no passcode.
+        self.client.post("/api/auth/setup", json={"passcode": "246810"})
+        with self.other_device() as stranger:
+            for host in ["x/?", "x/#", "x?", "a/b?"]:
+                with self.subTest(host=host):
+                    self.assertEqual(stranger.get("/api/transactions", headers={"host": host}).status_code, 401)
+                    self.assertEqual(stranger.get("/api/backups/download", headers={"host": host}).status_code, 401)
+
+    def test_api_docs_need_the_passcode(self):
+        self.client.post("/api/auth/setup", json={"passcode": "246810"})
+        with self.other_device() as stranger:
+            self.assertEqual(stranger.get("/openapi.json").status_code, 401)
+            self.assertEqual(stranger.get("/docs").status_code, 401)
+        self.assertEqual(self.client.get("/openapi.json").status_code, 200)  # signed in: still available
+
+    def test_simultaneous_wrong_guesses_each_count(self):
+        # Two guesses that both read "0 failures so far" must still end at 2, or
+        # parallel guessing would keep the lockout counter pinned near 1.
+        with Store(self.db) as a, Store(self.db) as b:
+            a.auth_failures()
+            b.auth_failures()  # both observe the count before either writes
+            self.assertEqual(a.register_auth_failure(), 1)
+            self.assertEqual(b.register_auth_failure(), 2)
+
     def test_change_passcode_signs_out_other_devices(self):
         self.client.post("/api/auth/setup", json={"passcode": "246810"})
         phone = self.other_device()

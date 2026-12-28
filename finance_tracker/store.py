@@ -481,6 +481,28 @@ class Store:
                 self.conn.execute("INSERT INTO meta (key, value) VALUES ('auth_locked_until', ?)",
                                   (locked_until.isoformat(),))
 
+    def register_auth_failure(self) -> int:
+        """Count one more wrong guess and return the new total, in one SQL
+        statement. SQLite serializes writes, so simultaneous guesses each add
+        one instead of all reading the same old value and overwriting it to the
+        same number -- which would stop the lockout ever climbing."""
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO meta (key, value) VALUES ('auth_failures', '1') "
+                "ON CONFLICT (key) DO UPDATE SET value = CAST(value AS INTEGER) + 1")
+            return int(self.get_meta("auth_failures") or 0)
+
+    def set_auth_lock(self, locked_until: Optional[datetime]) -> None:
+        if locked_until:
+            self.set_meta("auth_locked_until", locked_until.isoformat())
+        else:
+            with self.conn:
+                self.conn.execute("DELETE FROM meta WHERE key = 'auth_locked_until'")
+
+    def clear_auth_failures(self) -> None:
+        with self.conn:
+            self.conn.execute("DELETE FROM meta WHERE key IN ('auth_failures', 'auth_locked_until')")
+
     def add_session(self, token_hash: str, user_agent: str) -> None:
         now = _utc_now()
         with self.conn:
