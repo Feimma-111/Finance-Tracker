@@ -644,7 +644,7 @@ legacy/main_v1.py             the original single-file version
 <summary><strong>API reference</strong></summary>
 
 Every endpoint except `/api/auth/...` requires a signed-in session. FastAPI
-also serves interactive docs at **http://127.0.0.1:8000/docs**.
+also serves interactive docs at **http://127.0.0.1:8000/docs** (sign in first).
 
 | Method | Path | |
 |---|---|---|
@@ -712,9 +712,9 @@ also serves interactive docs at **http://127.0.0.1:8000/docs**.
 | | |
 |---|---|
 | **Who can reach it** | Only `127.0.0.1`, plus your own devices through `tailscale serve` if you set that up. Never use `tailscale funnel`, which makes it public. |
-| **Sign-in** | A 6-digit passcode stored as a salted PBKDF2 hash (600,000 rounds). After 5 wrong tries it locks for 30 seconds, doubling up to an hour. Each device stays signed in for 30 days. |
+| **Sign-in** | A 6-digit passcode stored as a salted PBKDF2 hash (600,000 rounds). After 5 wrong tries it locks for 30 seconds, doubling up to an hour. Guesses are checked one at a time, so sending many at once gets no extra tries. Each device stays signed in for 30 days. |
 | **Sessions** | HttpOnly, SameSite=Strict cookies. The database stores only a hash of each token. |
-| **Web attacks** | Every query is parameterized. React escapes all text, including AI answers and imported CSVs. Same-site cookies and a JSON-only API block cross-site requests. |
+| **Web attacks** | Every query is parameterized. React escapes all text, including AI answers and imported CSVs. Same-site cookies block requests from other sites, and changes requested by another app's page are refused, even one on another port of the same address. No other page can show the app in a frame. CSV exports quote text a spreadsheet would run as a formula. |
 | **Data on disk** | One SQLite file, readable only by your user account, outside the project folder. `*.db`, `data/`, and `exports/` are gitignored as an extra guard. |
 | **What leaves your computer** | Ticker symbols, sent to Yahoo for prices and headlines. The AI runs on your own hardware. |
 | **The copy on your phone** | What the app last showed is kept in the browser on each device, for when the computer sleeps. Locking the app, or being signed out, erases it, so it can't be seen without the passcode. |

@@ -107,11 +107,13 @@ import math
 import mimetypes
 import sqlite3
 import tempfile
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Literal, Optional, Tuple, Union
+from urllib.parse import urlsplit
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -509,6 +511,20 @@ def create_app(
         token = request.cookies.get(auth.COOKIE)
         return bool(token) and store.check_session(auth.token_hash(token), max_idle_days=auth.SESSION_DAYS)
 
+    def from_another_page(request: Request) -> bool:
+        """Whether a browser says this request was made by some other site or app.
+
+        SameSite cookies stop other sites, but browsers ignore the port: an app
+        on another port of this computer's address counts as the same site, so
+        its pages' requests would carry your sign-in. Browsers say where a
+        request came from in Sec-Fetch-Site, or Origin in older ones, and a
+        page can't change either. Neither header: not a browser page."""
+        site = request.headers.get("sec-fetch-site")
+        if site:
+            return site not in ("same-origin", "none")
+        origin = request.headers.get("origin")
+        return origin is not None and urlsplit(origin).netloc.lower() != request.headers.get("host", "").lower()
+
     @app.middleware("http")
     async def require_passcode(request: Request, call_next):
         # scope["path"] is the real request path from the server. NOT
@@ -516,13 +532,18 @@ def create_app(
         # crafted Host ("x/?") poisons it so it no longer starts with "/api/",
         # slipping past this check while the route still runs ("BadHost").
         path = request.scope["path"]
+        if request.method not in ("GET", "HEAD", "OPTIONS") and from_another_page(request):
+            return JSONResponse({"detail": "This request came from another site or app."}, status_code=403)
         guarded = path.startswith("/api/") and not path.startswith("/api/auth/")
         # The API docs lay out every endpoint; keep them behind the passcode too.
         if guarded or path in ("/docs", "/redoc", "/openapi.json"):
             with Store(db_path, check_same_thread=False) as store:
                 if not signed_in(request, store):
                     return JSONResponse({"detail": "locked"}, status_code=401)
-        return await call_next(request)
+        response = await call_next(request)
+        # No other page can show the app in a frame and trick you into clicking in it.
+        response.headers["X-Frame-Options"] = "DENY"
+        return response
 
     def start_session(request: Request, response: Response, store: Store) -> None:
         token = auth.new_session_token()
@@ -534,23 +555,26 @@ def create_app(
             path="/",
         )
 
+    one_guess = threading.Lock()
+
     def check_guess(store: Store, code: str) -> None:
         """Verify a passcode guess, enforcing the lockout. Raises HTTPException if wrong."""
-        now = datetime.now(timezone.utc)
-        _, locked_until = store.auth_failures()
-        if locked_until and locked_until > now:
-            wait = int((locked_until - now).total_seconds()) + 1
-            raise HTTPException(429, f"Too many wrong tries. Try again in {wait} seconds.",
-                                headers={"Retry-After": str(wait)})
-        stored = store.passcode_hash()
-        if stored and auth.verify_passcode(code, stored):
-            store.clear_auth_failures()
-            return
-        # Count the miss atomically, so parallel guesses can't all land on the
-        # same number and keep the lockout from ever triggering.
-        failures = store.register_auth_failure()
-        lock = auth.lockout_seconds(failures)
-        store.set_auth_lock(now + timedelta(seconds=lock) if lock else None)
+        # One at a time: each guess sees the lockout the one before it caused, so
+        # a burst of guesses gets no more tries than the same ones sent slowly.
+        with one_guess:
+            now = datetime.now(timezone.utc)
+            _, locked_until = store.auth_failures()
+            if locked_until and locked_until > now:
+                wait = int((locked_until - now).total_seconds()) + 1
+                raise HTTPException(429, f"Too many wrong tries. Try again in {wait} seconds.",
+                                    headers={"Retry-After": str(wait)})
+            stored = store.passcode_hash()
+            if stored and auth.verify_passcode(code, stored):
+                store.clear_auth_failures()
+                return
+            failures = store.register_auth_failure()
+            lock = auth.lockout_seconds(failures)
+            store.set_auth_lock(now + timedelta(seconds=lock) if lock else None)
         left = max(auth.FREE_ATTEMPTS - failures, 0)
         message = "Wrong passcode."
         if lock:

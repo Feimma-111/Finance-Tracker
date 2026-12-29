@@ -3,6 +3,7 @@
 import os
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
 
 from tests import support  # noqa: F401  (lowers the hash rounds for tests)
@@ -140,6 +141,43 @@ class LockTests(unittest.TestCase):
             b.auth_failures()  # both observe the count before either writes
             self.assertEqual(a.register_auth_failure(), 1)
             self.assertEqual(b.register_auth_failure(), 2)
+
+    def test_a_burst_of_guesses_gets_no_extra_tries(self):
+        self.client.post("/api/auth/setup", json={"passcode": "246810"})
+
+        def guess(i):
+            with self.other_device() as attacker:
+                return attacker.post("/api/auth/login", json={"passcode": f"{i:06d}"}).status_code
+
+        with ThreadPoolExecutor(20) as pool:
+            codes = list(pool.map(guess, range(20)))
+        self.assertEqual((codes.count(401), codes.count(429)), (auth.FREE_ATTEMPTS, 20 - auth.FREE_ATTEMPTS))
+
+    def test_other_apps_on_this_address_cannot_change_anything(self):
+        # Another port of the same address is the "same site" to a browser, so
+        # its pages' requests carry the sign-in cookie.
+        self.client.post("/api/auth/setup", json={"passcode": "246810"})
+        body = b'{"kind": "expense", "amount": "2", "category": "Food", "description": "x"}'
+
+        def add(**headers):
+            headers = {k.replace("_", "-"): v for k, v in headers.items()}
+            return self.client.post("/api/transactions", content=body, headers=headers).status_code
+
+        for headers in [{"sec_fetch_site": "same-site"}, {"sec_fetch_site": "cross-site"},
+                        {"origin": "http://testserver:3000"}, {"origin": "null"},
+                        {"sec_fetch_site": "same-site", "origin": "http://testserver"}]:
+            with self.subTest(headers=headers):
+                self.assertEqual(add(**headers), 403)
+        self.assertEqual(self.client.get("/api/transactions").json()["items"], [])
+        self.assertEqual(self.client.post("/api/auth/logout", headers={"sec-fetch-site": "same-site"}).status_code, 403)
+        # The app's own pages, and things that aren't a browser, still work.
+        for headers in [{"sec_fetch_site": "same-origin", "origin": "http://localhost:5173"},
+                        {"origin": "http://testserver"}, {}]:
+            with self.subTest(headers=headers):
+                self.assertEqual(add(content_type="application/json", **headers), 201)
+
+    def test_other_pages_cannot_frame_the_app(self):
+        self.assertEqual(self.client.get("/api/auth/status").headers["x-frame-options"], "DENY")
 
     def test_change_passcode_signs_out_other_devices(self):
         self.client.post("/api/auth/setup", json={"passcode": "246810"})
