@@ -112,8 +112,8 @@ The web app has five pages: **Home**, **Transactions**, **Holdings**,
   categories to leave them out, or click a slice to see just that category
   broken down by purchase ("Coffee ×6, Lunch ×2").
 - **Category caps:** a bar per capped category, with a marker for how much of
-  the month has gone. A label reads **On track**, **Close to the cap**, or
-  **Over by $X**.
+  the month has gone. A label reads **On track**, **Close to the cap** (from
+  85%), or **Over by $X**. Click a cap to see what it went on.
 - **Savings goals** and **Upcoming** bills, paychecks, and card payments.
 - **Net worth** with its trend, and the AI review of the month.
 - **Card payment reminder:** when a card's payment is due within 5 days and no

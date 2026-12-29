@@ -4,6 +4,7 @@ import { monthLabel } from "../format";
 import { useAsync, type AsyncState } from "../hooks";
 import { AiStatusLine, isOnline, ReviewBody } from "./AiParts";
 import { FollowUpChat, reviewText } from "./FollowUpChat";
+import { SkeletonLines } from "../motion";
 
 /* The AI's look at only the categories chosen on the dashboard.
 
@@ -139,6 +140,7 @@ export function FocusReview({
             </div>
           )}
           {busy && <p className="hint">Asking the model. This usually takes 5–30 seconds.</p>}
+          {busy && !result && <SkeletonLines />}
           {error && <p className="message error" style={{ margin: 0 }}>{error}</p>}
           {result ? (
             <div className={`ai-review ${busy ? "refreshing" : ""}`}>

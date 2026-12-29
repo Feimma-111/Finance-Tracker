@@ -1,6 +1,7 @@
 import { useState, type ChangeEvent } from "react";
 import { api, type ImportMapping, type ImportOptions, type ImportPreview } from "../api";
 import { dateLabel, money } from "../format";
+import { Segmented } from "../motion";
 
 const MAX_BYTES = 5_000_000;
 const DEFAULT_OPTIONS: ImportOptions = { date_format: "auto", positive_is: "income", default_category: "Uncategorized" };
@@ -131,16 +132,11 @@ export function CsvImport({ onImported }: { onImported: () => void }) {
             {column("Description", "description")}
           </div>
 
-          <div className="segmented" role="group" aria-label="How amounts are stored">
-            <button type="button" aria-pressed={!twoColumns}
-              onClick={() => changeMapping({ amount: mapping.amount ?? mapping.debit ?? headers[0] ?? null, debit: null, credit: null })}>
-              One amount column
-            </button>
-            <button type="button" aria-pressed={twoColumns}
-              onClick={() => changeMapping({ amount: null, debit: mapping.debit ?? mapping.amount, credit: mapping.credit })}>
-              Separate debit &amp; credit
-            </button>
-          </div>
+          <Segmented label="How amounts are stored" value={twoColumns ? "two" : "one"}
+            options={[{ value: "one", label: "One amount column" }, { value: "two", label: "Separate debit & credit" }]}
+            onChange={(columns) => changeMapping(columns === "one"
+              ? { amount: mapping.amount ?? mapping.debit ?? headers[0] ?? null, debit: null, credit: null }
+              : { amount: null, debit: mapping.debit ?? mapping.amount, credit: mapping.credit })} />
           {twoColumns ? (
             <div className="field-row">
               {column("Debit (money out)", "debit")}

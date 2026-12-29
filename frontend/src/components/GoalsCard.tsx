@@ -1,7 +1,8 @@
-import { useState, type CSSProperties, type FormEvent } from "react";
+import { useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { api, type AiStatus, type Goal, type PaySchedule, type SavingsCheck, type Transaction } from "../api";
 import { currencySymbol, dateCompact, displayCurrency, money, moneyIn } from "../format";
 import { useAsync, type AsyncState } from "../hooks";
+import { BarFill, useFlipList } from "../motion";
 import { useCashAccounts } from "./AccountField";
 import { AiStatusLine, isOnline } from "./AiParts";
 import { DateInput } from "./DateInput";
@@ -63,6 +64,9 @@ export function GoalsCard({ version, onChanged, status }: { version: number; onC
     }
   }
 
+  const rows = useRef<HTMLUListElement>(null);
+  useFlipList(rows); // moving a goal up or down slides it there
+
   return (
     <section className={`card ${goals.loading && goals.data ? "refreshing" : ""}`} style={{ marginTop: 16 }}>
       <div className="card-head">
@@ -78,7 +82,7 @@ export function GoalsCard({ version, onChanged, status }: { version: number; onC
       )}
       {list.length > 1 && <GoalLadder goals={list} />}
       {list.length > 0 && (
-        <ul className="goal-list">
+        <ul className="goal-list flip-list" ref={rows}>
           {list.map((goal, i) => (
             <GoalRow
               key={goal.id}
@@ -131,7 +135,7 @@ function GoalLadder({ goals }: { goals: Goal[] }) {
           <span key={g.id} className={`goal-step ${g.left_cents === 0 ? "done" : ""}`}
             style={{ ...goalColor(g.color), flexGrow: g.target_cents ?? 0 }}
             title={`#${g.rank} ${g.name}: ${money(g.saved_cents ?? 0)} of ${money(g.target_cents ?? 0)}`}>
-            <span className="goal-fill" style={{ width: `${(g.share ?? 0) * 100}%` }} />
+            <BarFill className="goal-fill" share={g.share ?? 0} />
           </span>
         ))}
       </div>
@@ -170,7 +174,7 @@ function GoalRow({ goal, onEdit, onUp, onDown, busy }: {
   if (goal.account_name) source = goal.waiting_for ? `In ${goal.account_name}, after ${goal.waiting_for}` : `In ${goal.account_name}`;
 
   return (
-    <li className="goal-item" style={goalColor(goal.color)} data-color={goal.color}>
+    <li className="goal-item" style={goalColor(goal.color)} data-color={goal.color} data-flip={goal.id}>
       <button type="button" className={`goal ${done ? "done" : ""}`} onClick={onEdit}
         aria-label={`Edit ${goal.name}, number ${goal.rank}`}>
         <span className="goal-icon goal-rank num" aria-hidden="true">{goal.rank}</span>
@@ -185,7 +189,7 @@ function GoalRow({ goal, onEdit, onUp, onDown, busy }: {
           </span>
           <span className="goal-track" role="meter" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(share * 100)}
             aria-label={`${goal.name}: ${Math.round(share * 100)}% saved`}>
-            <span className="goal-fill" style={{ width: `${share * 100}%` }} />
+            <BarFill className="goal-fill" share={share} />
           </span>
           <span className="goal-bottom">
             <span>{plan}</span>

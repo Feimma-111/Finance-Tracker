@@ -5,6 +5,7 @@ import {
   ASSET_TYPES, currencyDecimals, currencySymbol, dateLabel, FREQUENCIES, frequencyText, moneyIn, todayIso,
 } from "../format";
 import { useAsync } from "../hooks";
+import { Segmented } from "../motion";
 import { AccountField, accountLabel, lastAccount, rememberAccount, useCashAccounts } from "./AccountField";
 import { AmountField } from "./AmountField";
 import { DateInput } from "./DateInput";
@@ -37,13 +38,9 @@ export function TransactionForm({ onSaved, version, start }: { onSaved: () => vo
   const [mode, setMode] = useState<Kind | "transfer">(start?.kind ?? "expense");
   return (
     <div className="form">
-      <div className="segmented" role="group" aria-label="Transaction type">
-        {(["expense", "income", "transfer"] as const).map((k) => (
-          <button key={k} type="button" aria-pressed={mode === k} onClick={() => setMode(k)}>
-            {k === "expense" ? "Expense" : k === "income" ? "Income" : "Transfer"}
-          </button>
-        ))}
-      </div>
+      <Segmented label="Transaction type" value={mode} onChange={setMode} options={[
+        { value: "expense", label: "Expense" }, { value: "income", label: "Income" }, { value: "transfer", label: "Transfer" },
+      ]} />
       {mode === "transfer" ? (
         <TransferForm onSaved={onSaved} version={version} />
       ) : (
@@ -442,21 +439,11 @@ export function HoldingForm({ onSaved }: { onSaved: () => void }) {
 
   return (
     <form className="form" onSubmit={submit}>
-      <div className="segmented" role="group" aria-label="Asset type">
-        {HOLDING_CHOICES.map((a) => (
-          <button
-            key={a.type}
-            type="button"
-            aria-pressed={type === a.type}
-            onClick={() => {
-              setType(a.type);
-              setMessage(null);
-            }}
-          >
-            {a.label}
-          </button>
-        ))}
-      </div>
+      <Segmented label="Asset type" value={type} options={HOLDING_CHOICES.map((a) => ({ value: a.type, label: a.label }))}
+        onChange={(next) => {
+          setType(next);
+          setMessage(null);
+        }} />
       <p className="hint" style={{ margin: 0 }}>{meta.hint}</p>
 
       {needsSymbol && (

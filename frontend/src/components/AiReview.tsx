@@ -4,6 +4,7 @@ import { monthLabel } from "../format";
 import { useAsync, type AsyncState } from "../hooks";
 import { AiStatusLine, isOnline, ReviewBody } from "./AiParts";
 import { FollowUpChat, reviewText } from "./FollowUpChat";
+import { SkeletonLines } from "../motion";
 
 const REVIEW_FOLLOW_UPS = [
   "Why was this month different?",
@@ -63,6 +64,7 @@ export function AiReview({ month, version, status }: { month: string; version: n
       </div>
 
       {busy && <p className="hint">Asking the model. This usually takes 5–30 seconds.</p>}
+      {busy && !review && <SkeletonLines />}
       {error && <p className="message error">{error}</p>}
 
       {review ? (

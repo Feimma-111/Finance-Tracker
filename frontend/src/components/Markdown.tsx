@@ -4,9 +4,10 @@ import type { ReactNode } from "react";
  * The bit of Markdown chat answers use: paragraphs, bullet and numbered
  * lists, headings, code blocks, **bold**, *italic* and `code`. Built as React
  * elements (never raw HTML), so nothing in an answer can run as code.
+ * ``arriving``: it's still being written, so each new word fades in as it lands.
  */
-export function Markdown({ text }: { text: string }) {
-  return <div className="md">{blocks(text)}</div>;
+export function Markdown({ text, arriving = false }: { text: string; arriving?: boolean }) {
+  return <div className="md">{blocks(text, arriving)}</div>;
 }
 
 type Block =
@@ -15,7 +16,7 @@ type Block =
   | { kind: "h"; text: string }
   | { kind: "code"; lines: string[] };
 
-function blocks(text: string): ReactNode[] {
+function blocks(text: string, arriving: boolean): ReactNode[] {
   const out: Block[] = [];
   const lines = text.replace(/\r\n/g, "\n").split("\n");
   let code: string[] | null = null;
@@ -60,27 +61,32 @@ function blocks(text: string): ReactNode[] {
     switch (block.kind) {
       case "p":
         return block.lines.length
-          ? [<p key={i}>{block.lines.flatMap((l, j) => (j ? [<br key={`b${j}`} />, ...inline(l, j)] : inline(l, j)))}</p>]
+          ? [<p key={i}>{block.lines.flatMap((l, j) => (j ? [<br key={`b${j}`} />, ...inline(l, j, arriving)] : inline(l, j, arriving)))}</p>]
           : [];
       case "ul":
-        return [<ul key={i}>{block.items.map((item, j) => <li key={j}>{inline(item, j)}</li>)}</ul>];
+        return [<ul key={i}>{block.items.map((item, j) => <li key={j}>{inline(item, j, arriving)}</li>)}</ul>];
       case "ol":
-        return [<ol key={i}>{block.items.map((item, j) => <li key={j}>{inline(item, j)}</li>)}</ol>];
+        return [<ol key={i}>{block.items.map((item, j) => <li key={j}>{inline(item, j, arriving)}</li>)}</ol>];
       case "h":
-        return [<h4 key={i}>{inline(block.text, i)}</h4>];
+        return [<h4 key={i}>{inline(block.text, i, arriving)}</h4>];
       case "code":
         return [<pre key={i}><code>{block.lines.join("\n")}</code></pre>];
     }
   });
 }
 
-function inline(text: string, key: number): ReactNode[] {
+/** Each word in its own element, keyed by its place: words already there stay put, and only new ones fade in. */
+const words = (text: string, key: string): ReactNode[] =>
+  text.split(/(\s+)/).map((word, i) => (word.trim() ? <span key={`${key}w${i}`} className="word">{word}</span> : word));
+
+function inline(text: string, key: number, arriving: boolean): ReactNode[] {
   const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`|\*[^*\s][^*]*\*|_[^_\s][^_]*_)/g);
-  return parts.map((part, i) => {
+  return parts.flatMap((part, i): ReactNode[] => {
     const k = `${key}-${i}`;
-    if (/^\*\*[^*]+\*\*$/.test(part)) return <strong key={k}>{part.slice(2, -2)}</strong>;
-    if (/^`[^`]+`$/.test(part)) return <code key={k}>{part.slice(1, -1)}</code>;
-    if (/^\*[^*\s][^*]*\*$/.test(part) || /^_[^_\s][^_]*_$/.test(part)) return <em key={k}>{part.slice(1, -1)}</em>;
-    return part;
+    const plain = (t: string) => (arriving ? words(t, k) : [t]);
+    if (/^\*\*[^*]+\*\*$/.test(part)) return [<strong key={k}>{plain(part.slice(2, -2))}</strong>];
+    if (/^`[^`]+`$/.test(part)) return [<code key={k}>{part.slice(1, -1)}</code>];
+    if (/^\*[^*\s][^*]*\*$/.test(part) || /^_[^_\s][^_]*_$/.test(part)) return [<em key={k}>{plain(part.slice(1, -1))}</em>];
+    return plain(part);
   });
 }

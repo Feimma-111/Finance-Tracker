@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { api, LOCKED_EVENT, OFFLINE_EVENT, offlineCopy, retryConnection, type Settings as SettingsData } from "./api";
 import { useCashAccounts } from "./components/AccountField";
 import { CardDueReminder } from "./components/CardDue";
@@ -10,6 +10,7 @@ import { UpdateNotice } from "./components/UpdateNotice";
 import { currencySymbol, displayCurrency, displayRate, setDisplayCurrency } from "./format";
 import { applyTheme, useAsync, type ThemeChoice } from "./hooks";
 import { TabIcons } from "./icons";
+import { useSlidingClip } from "./motion";
 import { Ask } from "./pages/Ask";
 import { Dashboard } from "./pages/Dashboard";
 import { Holdings } from "./pages/Holdings";
@@ -149,6 +150,13 @@ function MainApp() {
     return () => window.removeEventListener("hashchange", update);
   }, []);
 
+  // A page you go to starts at its top, not wherever the last one was scrolled to.
+  const lastPage = useRef(page);
+  useLayoutEffect(() => {
+    if (lastPage.current !== page) window.scrollTo(0, 0);
+    lastPage.current = page;
+  }, [page]);
+
   if (profile.error && !profile.data) {
     return (
       <div className="center-screen">
@@ -170,13 +178,7 @@ function MainApp() {
           <img className="brand-mark" src="/icon-192.png" alt="" width={28} height={28} />
           Finance Tracker
         </div>
-        <nav className="nav" aria-label="Main">
-          {PAGES.map((p) => (
-            <a key={p.id} href={`#/${p.id}`} className={page === p.id ? "active" : undefined} aria-current={page === p.id ? "page" : undefined}>
-              {p.label}
-            </a>
-          ))}
-        </nav>
+        <PageTabs page={page} />
         <button className="btn add-button" type="button" onClick={() => setAdding(true)}>
           <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
             <path d="M12 3v9" stroke="#ea4335" strokeWidth="3" strokeLinecap="round" />
@@ -209,30 +211,36 @@ function MainApp() {
           </div>
         )}
         {rateError && <p className="message error">{rateError}</p>}
-        {page === "dashboard" && (
-          <h1 className="page-title">{greeting()}, {profile.data.name}</h1>
-        )}
-        {page === "dashboard" && <Dashboard version={version} onChanged={onChanged} />}
-        {page === "transactions" && <Transactions version={version} onChanged={onChanged} />}
-        {page === "holdings" && <Holdings version={version} onChanged={onChanged} />}
-        {page === "ask" && <Ask version={version} />}
-        {page === "settings" && (
-          <Settings
-            name={profile.data.name}
-            settings={settings}
-            onTheme={changeTheme}
-            onRenamed={() => setProfileVersion((v) => v + 1)}
-            onSettings={setSettings}
-            onDataChanged={onChanged}
-          />
-        )}
+        {/* Keyed by page, so each one settles into place as you arrive. */}
+        <div className="page" key={page}>
+          {page === "dashboard" && (
+            <h1 className="page-title">{greeting()}, {profile.data.name}</h1>
+          )}
+          {page === "dashboard" && <Dashboard version={version} onChanged={onChanged} />}
+          {page === "transactions" && <Transactions version={version} onChanged={onChanged} />}
+          {page === "holdings" && <Holdings version={version} onChanged={onChanged} />}
+          {page === "ask" && <Ask version={version} />}
+          {page === "settings" && (
+            <Settings
+              name={profile.data.name}
+              settings={settings}
+              onTheme={changeTheme}
+              onRenamed={() => setProfileVersion((v) => v + 1)}
+              onSettings={setSettings}
+              onDataChanged={onChanged}
+            />
+          )}
+        </div>
       </main>
       <UpdateNotice />
       <Toasts onChanged={onChanged} />
       {offlineSince === null && <CardDueReminder version={version} onChanged={onChanged} />}
 
-      {/* Phones: an iOS-style tab bar replaces the top navigation. */}
+      {/* Phones: a tab bar at the bottom replaces the top navigation. */}
       <nav className="tabbar" aria-label="Main">
+        <span className="tabbar-pill" aria-hidden="true" style={{ "--at": PAGES.findIndex((p) => p.id === page) } as CSSProperties}>
+          <i />
+        </span>
         {PAGES.map((p) => (
           <a key={p.id} href={`#/${p.id}`} className={page === p.id ? "active" : undefined} aria-current={page === p.id ? "page" : undefined}>
             {TabIcons[p.id]}
@@ -253,6 +261,21 @@ function MainApp() {
         </Sheet>
       )}
     </div>
+  );
+}
+
+/** The page links along the top, with a pill that slides to the one you're on. */
+function PageTabs({ page }: { page: Page }) {
+  const { box, layer } = useSlidingClip<HTMLElement>(PAGES.findIndex((p) => p.id === page), 9);
+  return (
+    <nav className="nav" aria-label="Main" ref={box}>
+      {PAGES.map((p) => (
+        <a key={p.id} href={`#/${p.id}`} aria-current={page === p.id ? "page" : undefined}>{p.label}</a>
+      ))}
+      <span className="nav-on" aria-hidden="true" ref={layer}>
+        {PAGES.map((p) => <span key={p.id}>{p.label}</span>)}
+      </span>
+    </nav>
   );
 }
 

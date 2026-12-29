@@ -21,7 +21,8 @@ const formats = new Map<string, Intl.NumberFormat>();
 /** Digits after the point: 0 for NT$, ¥ and ₩, 2 otherwise. */
 export const currencyDecimals = (currency: string) => (WHOLE.has(currency) ? 0 : 2);
 
-function formatter(currency: string, compact = false): Intl.NumberFormat {
+/** ``compact``: short, like "$1.5K", with up to this many decimals. */
+function formatter(currency: string, compact?: number): Intl.NumberFormat {
   const key = `${currency}:${compact}`;
   let f = formats.get(key);
   if (!f) {
@@ -29,8 +30,8 @@ function formatter(currency: string, compact = false): Intl.NumberFormat {
     f = new Intl.NumberFormat("en-US", {
       style: "currency",
       currency,
-      ...(compact
-        ? { notation: "compact", maximumFractionDigits: 1 }
+      ...(compact !== undefined
+        ? { notation: "compact", maximumFractionDigits: compact }
         : { minimumFractionDigits: digits, maximumFractionDigits: digits }),
     });
     formats.set(key, f);
@@ -64,7 +65,8 @@ export const displayRate = () => display.rate;
 export const axisWidth = () => 50 + 7 * currencySymbol(display.currency).length;
 
 export const money = (cents: number) => formatter(display.currency).format((cents * display.rate) / 100);
-export const moneyAxis = (cents: number) => formatter(display.currency, true).format((cents * display.rate) / 100);
+export const moneyAxis = (cents: number, decimals = 1) =>
+  formatter(display.currency, decimals).format((cents * display.rate) / 100);
 export const signedMoney = (cents: number) => (cents > 0 ? "+" : "") + money(cents);
 /** An amount in its own currency (no conversion): 35000, "TWD" -> "NT$350". */
 export const moneyIn = (cents: number, currency: string) => formatter(currency).format(cents / 100);

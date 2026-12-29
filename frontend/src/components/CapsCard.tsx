@@ -1,20 +1,28 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api, type Cap } from "../api";
 import { currencySymbol, displayCurrency, displayRate, money, monthLabel } from "../format";
 import { useAsync } from "../hooks";
 import { CategoryIcon } from "../icons";
+import { AnimatedNumber, BarFill, EASE, Reveal, SLOW, still, useFlipList } from "../motion";
+import { PurchaseBars } from "./charts";
 import { Sheet } from "./Sheet";
 
 /* Monthly spending caps. Each capped category gets a bar of how much of its cap
    is spent, with a marker for how much of the month has gone, and a status
-   that says it in words too (never color alone): on track, close (90%+), over.
-   Close or over caps offer "Why?", which runs the AI on just that category. */
+   that says it in words too (never color alone): on track, close (85%+), over.
+   Close or over caps offer "Why?", which runs the AI on just that category.
+   Click a cap to see the purchases behind it. */
 
 const STATUS = {
   ok: { icon: "✓", label: "On track" },
   near: { icon: "!", label: "Close to the cap" },
   over: { icon: "▲", label: "Over" },
 } as const;
+const LEVEL = { ok: 0, near: 1, over: 2 };
+
+/** The server says "near" from 90% (the AI is told the same); the bar warns a little sooner. */
+const WARN_AT = 0.85;
+const toneOf = (cap: Cap): Cap["status"] => (cap.status === "ok" && cap.share >= WARN_AT ? "near" : cap.status);
 
 export function CapsCard({
   month,
@@ -33,6 +41,8 @@ export function CapsCard({
   const [editing, setEditing] = useState(false);
   const data = caps.data;
   const monthGone = data ? Math.round(data.month_share * 100) : 0;
+  const rows = useRef<HTMLUListElement>(null);
+  useFlipList(rows); // the fullest caps come first, so a purchase can move one up
 
   return (
     <section className={`card ${caps.loading && data ? "refreshing" : ""}`} style={{ marginTop: 16 }}>
@@ -55,9 +65,10 @@ export function CapsCard({
         </p>
       )}
       {data && data.caps.length > 0 && (
-        <ul className="cap-list">
+        <ul className="cap-list flip-list" ref={rows}>
           {data.caps.map((cap) => (
-            <CapRow key={cap.category} cap={cap} monthShare={data.month_share} onWhy={() => onWhy(cap.category)} />
+            <CapRow key={cap.category} cap={cap} month={data.month} version={version} monthShare={data.month_share}
+              onWhy={() => onWhy(cap.category)} />
           ))}
         </ul>
       )}
@@ -76,42 +87,80 @@ export function CapsCard({
   );
 }
 
-function CapRow({ cap, monthShare, onWhy }: { cap: Cap; monthShare: number; onWhy: () => void }) {
-  const status = STATUS[cap.status];
-  const fill = Math.min(cap.share, 1) * 100;
+/** One cap. Click it to see what it went on. */
+function CapRow({ cap, month, version, monthShare, onWhy }: {
+  cap: Cap; month: string; version: number; monthShare: number; onWhy: () => void;
+}) {
+  const tone = toneOf(cap);
+  const status = STATUS[tone];
+  const [open, setOpen] = useState(false);
+  const purchases = useAsync(
+    () => (open ? api.purchases(cap.category, month) : Promise.resolve(null)), [open, cap.category, month, version],
+  );
+
+  // One pulse when spending crosses into amber or rose while you're looking.
+  // Not on load, and not for switching to a month that was already over.
+  const pulse = useRef<HTMLSpanElement>(null);
+  const seen = useRef({ month, level: LEVEL[tone] });
+  useEffect(() => {
+    const crossed = seen.current.month === month && LEVEL[tone] > seen.current.level;
+    seen.current = { month, level: LEVEL[tone] };
+    if (crossed && !still()) {
+      pulse.current?.animate(
+        [{ opacity: 0.5, transform: "scale(1)" }, { opacity: 0, transform: "scale(1.02, 3)" }],
+        { duration: 700, delay: SLOW, easing: EASE },
+      );
+    }
+  }, [tone, month]);
+
   return (
-    <li className={`cap cap-${cap.status}`}>
-      <CategoryIcon category={cap.category} size={32} />
-      <div className="cap-main">
-        <div className="cap-top">
-          <strong>{cap.category}</strong>
-          <span className="num">
-            {money(cap.spent_cents)} <span className="subtle">of {money(cap.cap_cents)}</span>
-          </span>
-        </div>
-        <div
-          className="cap-track"
-          role="meter"
-          aria-valuemin={0}
-          aria-valuemax={cap.cap_cents}
-          aria-valuenow={cap.spent_cents}
-          aria-label={`${cap.category}: ${Math.round(cap.share * 100)}% of the cap`}
-        >
-          <span className="cap-fill" style={{ width: `${fill}%` }} />
-          {monthShare > 0 && monthShare < 1 && (
-            <span className="cap-pace" style={{ left: `${monthShare * 100}%` }} title="How much of the month has gone" />
-          )}
-        </div>
-        <div className="cap-bottom">
-          <span className="cap-status">
-            <span aria-hidden="true">{status.icon}</span>{" "}
-            {cap.status === "over" ? `Over by ${money(-cap.left_cents)}` : `${status.label} · ${money(cap.left_cents)} left`}
-          </span>
-          {cap.status !== "ok" && (
-            <button type="button" className="btn-link" onClick={onWhy}>Why?</button>
-          )}
+    <li className={`cap cap-${tone}`} data-flip={cap.category}>
+      <div className="cap-row">
+        <CategoryIcon category={cap.category} size={32} />
+        <div className="cap-main">
+          <div className="cap-top">
+            <button type="button" className="cap-open" aria-expanded={open} onClick={() => setOpen(!open)}
+              title={`${open ? "Hide" : "Show"} what it went on`}>
+              {cap.category}
+              <span className={`row-chevron disclosure ${open ? "open" : ""}`} aria-hidden="true">›</span>
+            </button>
+            <span>
+              <AnimatedNumber value={cap.spent_cents} /> <span className="subtle">of {money(cap.cap_cents)}</span>
+            </span>
+          </div>
+          <div
+            className="cap-track"
+            role="meter"
+            aria-valuemin={0}
+            aria-valuemax={cap.cap_cents}
+            aria-valuenow={cap.spent_cents}
+            aria-label={`${cap.category}: ${Math.round(cap.share * 100)}% of the cap`}
+          >
+            <span className="cap-pulse" ref={pulse} />
+            <span className="cap-bar"><BarFill className="cap-fill" share={cap.share} /></span>
+            {monthShare > 0 && monthShare < 1 && (
+              <span className="cap-pace" style={{ left: `${monthShare * 100}%` }} title="How much of the month has gone" />
+            )}
+          </div>
+          <div className="cap-bottom">
+            <span className="cap-status">
+              <span aria-hidden="true">{status.icon}</span>{" "}
+              {tone === "over"
+                ? <>Over by <AnimatedNumber value={-cap.left_cents} /></>
+                : <>{status.label} · <AnimatedNumber value={cap.left_cents} /> left</>}
+            </span>
+            {tone !== "ok" && (
+              <button type="button" className="btn-link" onClick={onWhy}>Why?</button>
+            )}
+          </div>
         </div>
       </div>
+      <Reveal open={open && !!(purchases.data || purchases.error)}>
+        <div className="cap-detail">
+          {purchases.error && <p className="message error">{purchases.error}</p>}
+          {purchases.data && <PurchaseBars report={purchases.data} />}
+        </div>
+      </Reveal>
     </li>
   );
 }

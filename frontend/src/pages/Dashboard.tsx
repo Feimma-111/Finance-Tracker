@@ -1,15 +1,15 @@
 import { useState, type CSSProperties } from "react";
-import { api, type CategoryReport, type Pace } from "../api";
+import { api, type CategoryReport, type NetWorth, type Pace, type Snapshot } from "../api";
 import { AiReview } from "../components/AiReview";
 import {
   Allocation,
   CategoryBars,
   CategoryDonut,
   MonthlyChart,
-  NetWorthChart,
   PaceChart,
   PurchaseBars,
   PurchaseDonut,
+  ValueChart,
 } from "../components/charts";
 import { CapsCard } from "../components/CapsCard";
 import { GoalsCard } from "../components/GoalsCard";
@@ -19,6 +19,7 @@ import { TransactionList } from "../components/TransactionList";
 import { Upcoming } from "../components/Upcoming";
 import { currentMonth, dateLabel, money, monthLabel, percent, signedMoney } from "../format";
 import { useAsync } from "../hooks";
+import { AnimatedNumber, Segmented, Skeleton, SkeletonRows, still } from "../motion";
 import { categoryColor } from "../icons";
 
 /**
@@ -101,7 +102,7 @@ export function Dashboard({ version, onChanged }: { version: number; onChanged: 
       <section className="grid grid-3">
         <div className={`card span-2 ${pace.loading && pace.data ? "refreshing" : ""}`}>
           {pace.error && <p className="message error">{pace.error}</p>}
-          {pace.data ? <SpendHero pace={pace.data} /> : !pace.error && <div className="hero subtle">…</div>}
+          {pace.data ? <SpendHero pace={pace.data} /> : !pace.error && <HeroSkeleton chart={250} />}
         </div>
         <div className={`stack stat-stack ${summary.loading && summary.data ? "refreshing" : ""}`}>
           <StatTile label="Income" value={summary.data?.income_cents} />
@@ -116,42 +117,8 @@ export function Dashboard({ version, onChanged }: { version: number; onChanged: 
 
       <section className="grid grid-3" style={{ marginTop: 16 }}>
         <div className={`card span-2 ${worth.loading && worth.data ? "refreshing" : ""}`}>
-          <div className="networth-layout">
-            <div>
-              <div className="eyebrow">Net worth</div>
-              {worth.error && <p className="message error">{worth.error}</p>}
-              {worth.data && (
-                <>
-                  <div className="hero">{money(worth.data.worth.total_cents)}</div>
-                  <NetWorthDelta change={worth.data.worth.change_cents} since={worth.data.worth.change_since} />
-                  {worth.data.worth.lines.some((l) => l.asset_type === "cash" && !l.is_card) && (
-                    <div className="delta" title="Every cash account together: what you could spend right now">
-                      Liquid <strong className="num">{money(worth.data.worth.liquid_cents)}</strong>
-                    </div>
-                  )}
-                  {worth.data.worth.cards_cents < 0 && (
-                    <div className="delta" title="Every credit card together: what you owe on them now">
-                      Owed on cards <strong className="num">{money(-worth.data.worth.cards_cents)}</strong>
-                    </div>
-                  )}
-                  {!worth.data.worth.complete && (
-                    <p className="message error">Some holdings couldn't be priced, so this total is incomplete.</p>
-                  )}
-                  {worth.data.worth.lines.length ? (
-                    <div style={{ marginTop: 16 }}>
-                      <Allocation worth={worth.data.worth} />
-                    </div>
-                  ) : (
-                    <p className="hint">
-                      Add your cash, stocks, crypto, or gold on the <a href="#/holdings">Holdings</a> page to track this.
-                    </p>
-                  )}
-                </>
-              )}
-              {!worth.data && !worth.error && <div className="hero subtle">…</div>}
-            </div>
-            <div>{worth.data && <NetWorthChart history={worth.data.history} />}</div>
-          </div>
+          {worth.error && <p className="message error">{worth.error}</p>}
+          {worth.data ? <NetWorthPanel {...worth.data} /> : !worth.error && <HeroSkeleton chart={180} />}
         </div>
         <div className="card">
           <div className="card-head">
@@ -176,7 +143,7 @@ export function Dashboard({ version, onChanged }: { version: number; onChanged: 
           // Tick just that category, run the AI on it, and show it.
           choose([category]);
           if (isOnline(ai.data)) analyze(month, [category]);
-          document.getElementById("spending-by-category")?.scrollIntoView({ behavior: "smooth", block: "start" });
+          document.getElementById("spending-by-category")?.scrollIntoView({ behavior: still() ? "auto" : "smooth", block: "start" });
         }}
       />
 
@@ -189,21 +156,11 @@ export function Dashboard({ version, onChanged }: { version: number; onChanged: 
             {everything ? "All categories" : view === "none" ? "None ticked" : `${chosen.length} of ${allCategories?.length ?? "…"} categories`}
           </span>
           <div className="card-action">
-            <div className="segmented" role="group" aria-label="Chart type">
-              {(["pie", "bars"] as const).map((kind) => (
-                <button
-                  key={kind}
-                  type="button"
-                  aria-pressed={chart === kind}
-                  onClick={() => {
-                    setChart(kind);
-                    remember("category-chart", kind);
-                  }}
-                >
-                  {kind === "pie" ? "Pie" : "Bars"}
-                </button>
-              ))}
-            </div>
+            <Segmented label="Chart type" options={CHART_TYPES} value={chart}
+              onChange={(kind) => {
+                setChart(kind);
+                remember("category-chart", kind);
+              }} />
           </div>
         </div>
         {allCategories && allCategories.length > 1 && (
@@ -259,10 +216,11 @@ export function Dashboard({ version, onChanged }: { version: number; onChanged: 
             )}
             {view === "one" && single && (
               purchases.error ? <p className="message error">{purchases.error}</p>
-              : purchases.data?.category !== single ? <p className="chart-note">…</p>
+              : purchases.data?.category !== single ? <Skeleton height={180} />
               : chart === "pie" ? <PurchaseDonut report={purchases.data} />
               : <PurchaseBars report={purchases.data} />
             )}
+            {!categories.data && !categories.error && <Skeleton height={180} />}
             {categories.data && (view === "all" || view === "some") && (chart === "pie" ? (
               <CategoryDonut
                 report={categories.data}
@@ -311,9 +269,63 @@ export function Dashboard({ version, onChanged }: { version: number; onChanged: 
           <h2 className="card-title">Recent transactions</h2>
           <a className="card-action" href="#/transactions">See all</a>
         </div>
-        {recent.data && <TransactionList items={recent.data.items.slice(0, 8)} onChanged={onChanged} />}
+        {recent.data ? <TransactionList items={recent.data.items.slice(0, 8)} onChanged={onChanged} />
+          : !recent.error && <SkeletonRows rows={5} />}
       </section>
     </>
+  );
+}
+
+const CHART_TYPES = [{ value: "pie", label: "Pie" }, { value: "bars", label: "Bars" }] as const;
+
+/** Where a big number, its note and a chart will be. */
+function HeroSkeleton({ chart }: { chart: number }) {
+  return (
+    <div className="skeleton-lines" role="status" aria-label="Loading">
+      <Skeleton height={11} width={120} />
+      <Skeleton height={40} width={210} />
+      <Skeleton height={14} width={260} />
+      <Skeleton height={chart} style={{ marginTop: 8 }} />
+    </div>
+  );
+}
+
+/** Net worth, its breakdown, and the line over time. Point at a day and the big number is that day's. */
+function NetWorthPanel({ worth, history }: { worth: NetWorth; history: Snapshot[] }) {
+  const [at, setAt] = useState<number | null>(null);
+  const day = at !== null ? history[at] : undefined;
+  return (
+    <div className="networth-layout">
+      <div>
+        <div className="eyebrow">Net worth</div>
+        <div className="hero"><AnimatedNumber value={day?.total_cents ?? worth.total_cents} instant={!!day} /></div>
+        {day ? <div className="delta">on {dateLabel(day.date)}</div>
+          : <NetWorthDelta change={worth.change_cents} since={worth.change_since} />}
+        {worth.lines.some((l) => l.asset_type === "cash" && !l.is_card) && (
+          <div className="delta" title="Every cash account together: what you could spend right now">
+            Liquid <strong><AnimatedNumber value={worth.liquid_cents} /></strong>
+          </div>
+        )}
+        {worth.cards_cents < 0 && (
+          <div className="delta" title="Every credit card together: what you owe on them now">
+            Owed on cards <strong><AnimatedNumber value={-worth.cards_cents} /></strong>
+          </div>
+        )}
+        {!worth.complete && (
+          <p className="message error">Some holdings couldn't be priced, so this total is incomplete.</p>
+        )}
+        {worth.lines.length ? (
+          <div style={{ marginTop: 16 }}>
+            <Allocation worth={worth} />
+          </div>
+        ) : (
+          <p className="hint">
+            Add your cash, stocks, crypto, or gold on the <a href="#/holdings">Holdings</a> page to track this.
+          </p>
+        )}
+      </div>
+      <div><ValueChart name="Net worth" history={history} at={at} onMove={setAt} /></div>
+    </div>
   );
 }
 
@@ -349,7 +361,7 @@ function SpendHero({ pace }: { pace: Pace }) {
           <span className="subtle" title={`Leaves out ${pace.covered_categories.join(", ")}`}> (covered costs left out)</span>
         )}
       </div>
-      <div className="hero">{money(pace.spent_cents)}</div>
+      <div className="hero"><AnimatedNumber value={pace.spent_cents} /></div>
       <div className="delta"><PaceComparison pace={pace} /></div>
       <PaceChart pace={pace} />
     </div>
@@ -383,7 +395,7 @@ function FocusTotal({
   const names = focus.length > 3 ? `these ${focus.length} categories` : listNames(focus);
   return (
     <p className="focus-total">
-      <strong>{money(total)}</strong> on {names} in {monthLabel(month)}
+      <strong><AnimatedNumber value={total} /></strong> on {names} in {monthLabel(month)}
       {purchases !== undefined && ` across ${purchases} purchase${purchases === 1 ? "" : "s"}`}
       {report.total_cents > 0 && `, ${percent(total / report.total_cents)} of everything you spent`}.
     </p>
@@ -443,7 +455,9 @@ function StatTile({ label, value, note }: { label: string; value?: number; note?
   return (
     <div className="card stat-tile">
       <div className="eyebrow">{label}</div>
-      <div className="tile-value">{value === undefined ? "…" : money(value)}</div>
+      <div className="tile-value">
+        {value === undefined ? <Skeleton height={24} width={110} style={{ margin: "4px 0" }} /> : <AnimatedNumber value={value} />}
+      </div>
       {note && <div className="tile-note">{note}</div>}
     </div>
   );

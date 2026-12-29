@@ -3,6 +3,7 @@ import { api, type CardDue, type Paycheck } from "../api";
 import { currencySymbol, dateShort, FREQUENCIES, moneyIn, todayIso } from "../format";
 import { pressRow, useAsync } from "../hooks";
 import { CategoryIcon } from "../icons";
+import { SkeletonRows } from "../motion";
 import { CardDueRow, cardsDueSoon, PayDueSheet } from "./CardDue";
 import { DateInput } from "./DateInput";
 import { oneYearFromToday, TransactionForm } from "./forms";
@@ -52,6 +53,7 @@ export function Upcoming({ version, onChanged }: { version: number; onChanged: (
 
   return (
     <>
+      {!rules.data && !rules.error && <SkeletonRows rows={3} />}
       {(paycheck || due.length > 0) && (
         <ul className="upcoming">
           {paycheck && (

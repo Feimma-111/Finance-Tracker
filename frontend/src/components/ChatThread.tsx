@@ -70,13 +70,13 @@ export function ChatThread({
       {messages.map((m) => (m.role === "user" ? <Question key={m.id} text={m.content} /> : <Answer key={m.id} message={m} />))}
       {live && (
         <>
-          <Question text={live.question} />
-          <div className="ask-a">
+          <Question text={live.question} arriving />
+          <div className="ask-a enter">
             {live.answer ? (
-              <Markdown text={live.answer} />
+              <Markdown text={live.answer} arriving />
             ) : (
               <p className="ask-working">
-                <span className="dots" aria-hidden="true"><i /><i /><i /></span>
+                <span className="typing" aria-hidden="true"><i /><i /><i /></span>
                 {live.steps.length ? `${stepLabel(live.steps[live.steps.length - 1])}…` : "Thinking…"}
               </p>
             )}
@@ -88,8 +88,8 @@ export function ChatThread({
   );
 }
 
-function Question({ text }: { text: string }) {
-  return <div className="ask-q">{text}</div>;
+function Question({ text, arriving = false }: { text: string; arriving?: boolean }) {
+  return <div className={`ask-q ${arriving ? "enter" : ""}`}>{text}</div>;
 }
 
 /** What the AI wrote that the chat continues, and the facts it saw. */

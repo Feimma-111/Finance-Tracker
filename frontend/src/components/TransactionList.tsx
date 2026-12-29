@@ -1,12 +1,13 @@
-import { Fragment, useState, type FormEvent, type KeyboardEvent } from "react";
+import { Fragment, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { api, type Frequency, type Kind, type Transaction } from "../api";
 import { resolveAmount } from "../amountMath";
 import {
   currencyDecimals, currencySymbol, dateLabel, displayCurrency, FREQUENCIES, frequencyText, money, moneyIn, monthLabel,
   todayIso,
 } from "../format";
-import { useAsync } from "../hooks";
+import { pressRow, useAsync } from "../hooks";
 import { CategoryIcon } from "../icons";
+import { Segmented, useFlipList } from "../motion";
 import { AccountField, useCashAccounts } from "./AccountField";
 import { AmountField } from "./AmountField";
 import { showToast } from "./Toasts";
@@ -16,19 +17,24 @@ import { DateInput } from "./DateInput";
 /**
  * Transactions grouped under day headings ("Today", "Yesterday", "Tue, Nov 18"),
  * each with its category icon. Click (or press Enter on) a row to edit it.
+ * When the list changes, rows slide to their new place; one you just added
+ * arrives with a highlight that fades. ``view`` says how the list is filtered
+ * (any text), so rows that come back from a filter aren't taken for new ones.
  */
 export function TransactionList({
   items,
   onChanged,
-  emptyText = "No transactions yet.",
+  view,
+  empty = <p className="empty">No transactions yet.</p>,
 }: {
   items: Transaction[];
   onChanged: () => void;
-  emptyText?: string;
+  view?: string;
+  empty?: ReactNode; // shown when there are no items
 }) {
   const [editing, setEditing] = useState<Transaction | null>(null);
-
-  if (!items.length) return <p className="empty">{emptyText}</p>;
+  const list = useRef<HTMLDivElement>(null);
+  useFlipList(list, view);
 
   // Items arrive newest first; group consecutive ones by date.
   const groups: { day: string; items: Transaction[]; net: number }[] = [];
@@ -43,23 +49,17 @@ export function TransactionList({
     }
   }
 
-  const onKey = (event: KeyboardEvent, tx: Transaction) => {
-    if (event.key === "Enter" || event.key === " ") {
-      event.preventDefault();
-      setEditing(tx);
-    }
-  };
-
   return (
-    <div className="tx-list">
+    <div className="tx-list flip-list" ref={list}>
+      {!items.length && empty}
       {groups.map((group, index) => (
         <Fragment key={group.day}>
           {(index === 0 || group.day.slice(0, 7) !== groups[index - 1].day.slice(0, 7)) && (
-            <h3 className="tx-month">{monthLabel(group.day.slice(0, 7))}</h3>
+            <h3 className="tx-month" data-flip={`month-${group.day.slice(0, 7)}`}>{monthLabel(group.day.slice(0, 7))}</h3>
           )}
         <section className="tx-day">
           <DayBadge day={group.day} />
-          <h3 className="tx-day-head">
+          <h3 className="tx-day-head" data-flip={`head-${group.day}`}>
             <span>{dayHeading(group.day)}</span>
             {group.items.length > 1 && (
               <span className="num">{group.net >= 0 ? "+" : "−"}{money(Math.abs(group.net))}</span>
@@ -69,11 +69,9 @@ export function TransactionList({
             {group.items.map((tx) => (
               <li
                 key={tx.id}
-                tabIndex={0}
-                role="button"
+                data-flip={`tx-${tx.id}`}
                 aria-label={`Edit ${tx.description}, ${moneyIn(tx.paid_cents, tx.currency)}`}
-                onClick={() => setEditing(tx)}
-                onKeyDown={(e) => onKey(e, tx)}
+                {...pressRow(() => setEditing(tx))}
               >
                 <CategoryIcon category={tx.category} hint={tx.description} />
                 <div className="tx-main">
@@ -96,6 +94,7 @@ export function TransactionList({
         </section>
         </Fragment>
       ))}
+      <div className="flip-ghosts tx-day" aria-hidden="true" />
       {editing && (
         <EditTransactionSheet
           tx={editing}
@@ -130,7 +129,7 @@ function DayBadge({ day }: { day: string }) {
   const date = new Date(y, m - 1, d);
   const today = day === todayIso();
   return (
-    <div className={`day-badge ${today ? "today" : ""}`} aria-hidden="true">
+    <div className={`day-badge ${today ? "today" : ""}`} data-flip={`badge-${day}`} aria-hidden="true">
       <span className="dow">{date.toLocaleDateString("en-US", { weekday: "short" })}</span>
       <span className="dom">{d}</span>
     </div>
@@ -201,13 +200,8 @@ export function EditTransactionSheet({ tx, onClose, onSaved }: { tx: Transaction
         </strong>
       </div>
       <form className="form" onSubmit={save}>
-        <div className="segmented" role="group" aria-label="Transaction type">
-          {(["expense", "income"] as Kind[]).map((k) => (
-            <button key={k} type="button" aria-pressed={kind === k} onClick={() => setKind(k)}>
-              {k === "expense" ? "Expense" : "Income"}
-            </button>
-          ))}
-        </div>
+        <Segmented label="Transaction type" value={kind} onChange={setKind}
+          options={[{ value: "expense", label: "Expense" }, { value: "income", label: "Income" }]} />
         <label className="field">
           <span>Description</span>
           <input type="text" value={description} onChange={(e) => setDescription(e.target.value)} required />

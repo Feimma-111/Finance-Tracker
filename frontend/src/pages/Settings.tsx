@@ -7,6 +7,7 @@ import { useCashAccounts } from "../components/AccountField";
 import { currencySymbol, moneyIn } from "../format";
 import { CsvImport } from "../components/CsvImport";
 import { useAsync, type ThemeChoice } from "../hooks";
+import { Segmented } from "../motion";
 
 /** "4B" or "500M": under 7 billion parameters, reviews tend to just repeat the facts. */
 function isSmall(size: string | undefined): boolean {
@@ -566,18 +567,7 @@ export function Settings({
       <div className="card settings">
         <section className="setting-row">
           <h3>Appearance</h3>
-          <div className="segmented" role="group" aria-label="Theme">
-            {THEMES.map((t) => (
-              <button
-                key={t.value}
-                type="button"
-                aria-pressed={(settings?.theme ?? "system") === t.value}
-                onClick={() => onTheme(t.value)}
-              >
-                {t.label}
-              </button>
-            ))}
-          </div>
+          <Segmented label="Theme" options={THEMES} value={settings?.theme ?? "system"} onChange={onTheme} />
           <span className="hint">"Match system" follows your device's light or dark mode.</span>
         </section>
 

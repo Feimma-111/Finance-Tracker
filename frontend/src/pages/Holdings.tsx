@@ -6,7 +6,7 @@ import {
 import { accountLabel, useCashAccounts } from "../components/AccountField";
 import { AiStatusLine, isOnline } from "../components/AiParts";
 import { analysisText, FollowUpChat } from "../components/FollowUpChat";
-import { AllocationDonut, NetWorthChart } from "../components/charts";
+import { AllocationDonut, ValueChart } from "../components/charts";
 import { HoldingForm, DueDayField } from "../components/forms";
 import { Sheet } from "../components/Sheet";
 import {
@@ -14,6 +14,7 @@ import {
 } from "../format";
 import { pressRow, useAsync, useNarrow } from "../hooks";
 import { AssetIcon } from "../icons";
+import { AnimatedNumber, Segmented, Skeleton, SkeletonLines, SkeletonRows } from "../motion";
 import { DateInput } from "../components/DateInput";
 import { EditTransactionSheet } from "../components/TransactionList";
 import { payingBanks, payOffInFull, PayCardSheet } from "../components/PayCardSheet";
@@ -37,19 +38,19 @@ export function Holdings({ version, onChanged }: { version: number; onChanged: (
             <div className="worth-head">
               <div>
                 <div className="eyebrow">Net worth</div>
-                {worth.data && <div className="hero">{money(worth.data.total_cents)}</div>}
+                {worth.data && <div className="hero"><AnimatedNumber value={worth.data.total_cents} /></div>}
               </div>
               <div className="worth-side">
                 {worth.data && hasCash && (
                   <div className="liquid" title="Every cash account together: what you could spend right now">
                     <div className="eyebrow">Liquid</div>
-                    <div className="tile-value">{money(worth.data.liquid_cents)}</div>
+                    <div className="tile-value"><AnimatedNumber value={worth.data.liquid_cents} /></div>
                   </div>
                 )}
                 {owed !== 0 && (
                   <div className="liquid" title="Every credit card together: what you owe on them now">
                     <div className="eyebrow">{owed > 0 ? "Owed on cards" : "Card credit"}</div>
-                    <div className="tile-value">{money(Math.abs(owed))}</div>
+                    <div className="tile-value"><AnimatedNumber value={Math.abs(owed)} /></div>
                   </div>
                 )}
               </div>
@@ -71,7 +72,12 @@ export function Holdings({ version, onChanged }: { version: number; onChanged: (
                 )}
               </>
             ) : (
-              !worth.error && <div className="hero subtle">…</div>
+              !worth.error && (
+                <div className="skeleton-lines" role="status" aria-label="Loading">
+                  <Skeleton height={40} width={210} />
+                  <Skeleton height={180} style={{ marginTop: 8 }} />
+                </div>
+              )
             )}
           </div>
 
@@ -83,9 +89,9 @@ export function Holdings({ version, onChanged }: { version: number; onChanged: (
               <h2 className="card-title">Everything you own</h2>
               <span className="card-subtitle">Click one to see its purchases or activity · prices refresh every 15 minutes</span>
             </div>
-            {worth.data && (
+            {worth.data ? (
               <HoldingsTable lines={worth.data.lines} onEdit={setEditing} onAddPurchase={setAddingTo} onChanged={onChanged} version={version} />
-            )}
+            ) : !worth.error && <SkeletonRows rows={4} />}
           </div>
         </div>
 
@@ -133,6 +139,8 @@ const PERIODS: { id: Period; label: string; long: string }[] = [
   { id: "ALL", label: "All", long: "since you bought" },
 ];
 
+const PERIOD_OPTIONS = PERIODS.map((p) => ({ value: p.id, label: p.label }));
+
 /** "+$72.20 (+2.1%)", green when up and red when down (it's money you own). */
 function ChangeText({ change, suffix }: { change?: Change | null; suffix?: string }) {
   if (!change) return <span className="subtle">—</span>;
@@ -171,31 +179,39 @@ function Investments({ version, onEdit }: { version: number; onEdit: (id: number
     }
   };
   const report = useAsync(() => api.portfolio(period), [period, version]);
-  const info = PERIODS.find((p) => p.id === period)!;
   const data = report.data;
+  // Named after the period on screen, which is still the last one while a new one loads.
+  const info = PERIODS.find((p) => p.id === (data?.period ?? period))!;
+  // The day being pointed at on the chart: the big number is that day's value.
+  const [at, setAt] = useState<number | null>(null);
+  const day = at !== null ? data?.series[at] : undefined;
   const missingCost = !!data?.holdings.some((h) => h.value_cents !== null && h.cost_basis_cents === null);
 
   return (
-    <div className={`card ${report.loading && data ? "refreshing" : ""}`}>
+    <div className="card">
       <div className="card-head">
         <h2 className="card-title">Investments</h2>
         <div className="card-action">
-          <div className="segmented" role="group" aria-label="Period">
-            {PERIODS.map((p) => (
-              <button key={p.id} type="button" aria-pressed={period === p.id} onClick={() => setPeriod(p.id)}>
-                {p.label}
-              </button>
-            ))}
-          </div>
+          <Segmented label="Period" options={PERIOD_OPTIONS} value={period} onChange={setPeriod} />
         </div>
       </div>
       {report.error && <p className="message error">{report.error}</p>}
+      {!data && !report.error && (
+        <div className="skeleton-lines" role="status" aria-label="Loading">
+          <Skeleton height={40} width={210} />
+          <Skeleton height={14} width={240} />
+          <Skeleton height={190} style={{ marginTop: 8 }} />
+        </div>
+      )}
       {data && (
         <>
           <div className="investment-summary">
             <div>
-              <div className="hero">{money(data.value_cents)}</div>
-              <div className="delta"><ChangeText change={data.period_change} suffix={info.long} /></div>
+              <div className="hero"><AnimatedNumber value={day?.value_cents ?? data.value_cents} instant={!!day} /></div>
+              {/* No gain for a single day: the line also steps up when you buy more, and that isn't one. */}
+              <div className="delta">
+                {day ? <>on {dateLabel(day.date)}</> : <ChangeText change={data.period_change} suffix={info.long} />}
+              </div>
             </div>
             <dl className="investment-stats">
               <div>
@@ -214,7 +230,8 @@ function Investments({ version, onEdit }: { version: number; onEdit: (id: number
               )}
             </dl>
           </div>
-          <NetWorthChart history={data.series.map((p) => ({ date: p.date, total_cents: p.value_cents }))} />
+          <ValueChart name="Investments" history={data.series.map((p) => ({ date: p.date, total_cents: p.value_cents }))}
+            at={at} onMove={setAt} trend={data.period_change?.change_cents ?? 0} />
           <InvestmentTable positions={data.positions} lots={data.holdings} periodLabel={info.label} onEdit={onEdit} />
           {missingCost && (
             <p className="hint" style={{ margin: "10px 0 0" }}>
@@ -374,6 +391,7 @@ function HoldingsAi() {
       </div>
       <AiStatusLine status={status} />
       {busy && <p className="hint">Checking prices and news, then asking the model. This takes 10–40 seconds.</p>}
+      {busy && !result && <SkeletonLines />}
       {error && <p className="message error">{error}</p>}
       {result ? (
         <div className={`ai-review ${busy ? "refreshing" : ""}`} style={{ marginTop: 10 }}>

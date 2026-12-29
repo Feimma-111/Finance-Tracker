@@ -4,8 +4,6 @@ import {
   CartesianGrid,
   Cell,
   LabelList,
-  Line,
-  LineChart,
   Pie,
   PieChart,
   ReferenceLine,
@@ -19,6 +17,8 @@ import type { CategoryReport, MonthRow, NetWorth, Pace, PurchaseReport, Snapshot
 import { CategoryIcon } from "../icons";
 import { assetMeta, axisWidth, dateLabel, dateShort, money, moneyAxis, monthLabel, monthShort, percent, seriesVar } from "../format";
 import { useChartTheme } from "../hooks";
+import { AnimatedNumber, BarFill, SLOW, still, useFlipList } from "../motion";
+import { LineChart } from "./LineChart";
 
 const axisTick = (color: string) => ({ fill: color, fontSize: 12 });
 
@@ -71,7 +71,7 @@ export function MonthlyChart({
   const data = months.map((m) => ({ ...m, flag: FLAGS[m.label] ?? "" }));
 
   return (
-    <div className="chart">
+    <div className="chart month-bars">
       <ResponsiveContainer width="100%" height={260}>
         <BarChart data={data} margin={{ top: 22, right: 56, bottom: 0, left: 0 }} barCategoryGap="22%">
           <CartesianGrid vertical={false} stroke={t.grid} />
@@ -155,10 +155,17 @@ export function MonthlyChart({
   );
 }
 
-/* ------------------------------------------------------------------ net worth over time */
+/* ------------------------------------------------------------------ value over time (net worth, investments)
+   ``at`` is the day being pointed at. The parent holds it, so the big number
+   above the chart shows that day's value while you move along the line. */
 
-export function NetWorthChart({ history }: { history: Snapshot[] }) {
-  const t = useChartTheme();
+export function ValueChart({ history, name, at, onMove, trend }: {
+  history: Snapshot[];
+  name: string;
+  at: number | null;
+  onMove: (at: number | null) => void;
+  trend?: number; // up (> 0) or down (< 0) over the period: colors the line, and dots where it started
+}) {
   if (history.length < 2) {
     return (
       <p className="chart-note">
@@ -168,121 +175,83 @@ export function NetWorthChart({ history }: { history: Snapshot[] }) {
       </p>
     );
   }
+  const last = history.length - 1;
+  const color = !trend ? "var(--series-1)" : trend > 0 ? "var(--positive)" : "var(--negative)";
   return (
     <div className="chart">
-      <ResponsiveContainer width="100%" height={200}>
-        <LineChart data={history} margin={{ top: 10, right: 12, bottom: 0, left: 0 }}>
-          <CartesianGrid vertical={false} stroke={t.grid} />
-          <XAxis
-            dataKey="date"
-            tickFormatter={dateShort}
-            tickLine={false}
-            axisLine={{ stroke: t.axis }}
-            tick={axisTick(t.muted)}
-            minTickGap={40}
-          />
-          <YAxis
-            domain={["auto", "auto"]}
-            tickFormatter={moneyAxis}
-            tickLine={false}
-            axisLine={false}
-            tick={axisTick(t.muted)}
-            width={axisWidth()}
-          />
-          <Tooltip
-            cursor={{ stroke: t.axis, strokeWidth: 1 }}
-            content={({ active, payload }) => {
-              const point = active && (payload?.[0]?.payload as Snapshot | undefined);
-              if (!point) return null;
-              return (
-                <div className="chart-tooltip">
-                  <strong>{dateLabel(point.date)}</strong>
-                  {money(point.total_cents)}
-                </div>
-              );
-            }}
-          />
-          <Line
-            type="monotone"
-            dataKey="total_cents"
-            stroke={t.series1}
-            strokeWidth={2}
-            dot={false}
-            activeDot={{ r: 5, stroke: t.surface, strokeWidth: 2, fill: t.series1 }}
-            isAnimationActive={false}
-          />
-        </LineChart>
-      </ResponsiveContainer>
+      <LineChart
+        name={`${name} over time`}
+        series={[{ key: "value", color, values: history.map((s) => s.total_cents) }]}
+        count={history.length}
+        height={200}
+        at={at}
+        onMove={onMove}
+        tickAt={spread(last, 4)}
+        tickLabel={(i) => dateShort(history[i].date)}
+        when={(i) => dateLabel(history[i].date)}
+        describe={(i) => `${dateLabel(history[i].date)}: ${money(history[i].total_cents)}`}
+        baseline={trend !== undefined ? history[0].total_cents : undefined}
+        area
+      />
       <TableView
-        headers={["Date", "Net worth"]}
+        headers={["Date", name]}
         rows={[...history].reverse().map((s) => [dateLabel(s.date), money(s.total_cents)])}
       />
     </div>
   );
 }
 
+/** Up to ``parts`` + 1 places from 0 to ``last``, evenly spread, both ends included. */
+function spread(last: number, parts: number): number[] {
+  const n = Math.min(parts, last);
+  return Array.from({ length: n + 1 }, (_, i) => Math.round((i / n) * last));
+}
+
 /* ------------------------------------------------------------------ spending pace (Rocket Money's "current spend")
    Running total through the month (blue) against the same days of last month
    (gray). Two series, so there's always a legend; the lines differ in color
-   and in weight, so they don't rely on color alone. */
+   and in weight, so they don't rely on color alone. The legend is also the
+   readout: both amounts on the day you point at, or on the latest day. */
 
 export function PaceChart({ pace }: { pace: Pace }) {
-  const t = useChartTheme();
+  const [at, setAt] = useState<number | null>(null);
   const thisLabel = monthShort(pace.month);
   const lastLabel = monthShort(pace.previous_month);
   const days = Math.max(pace.days_in_month, pace.last_month.length);
-  const data = Array.from({ length: days }, (_, i) => ({
-    day: i + 1,
-    current: pace.this_month[i]?.cumulative_cents,
-    previous: pace.last_month[i]?.cumulative_cents,
-  }));
   if (!pace.this_month.length && !pace.last_month.length) return <p className="chart-note">No spending yet.</p>;
+  const current = pace.this_month.map((d) => d.cumulative_cents);
+  const previous = pace.last_month.map((d) => d.cumulative_cents);
+  const day = at ?? Math.max(0, (current.length || previous.length) - 1);
+  const pointing = at !== null;
+  const amount = (values: number[]) =>
+    values[day] !== undefined && <strong><AnimatedNumber value={values[day]} instant={pointing} /></strong>;
 
   return (
     <div className="chart">
-      <div className="series-legend" aria-hidden="true">
-        <span><i style={{ background: t.series1 }} />{thisLabel}</span>
-        <span><i style={{ background: t.muted }} />{lastLabel}</span>
+      <div className="series-legend">
+        <span><i style={{ background: "var(--series-1)" }} />{thisLabel} {amount(current)}</span>
+        <span><i style={{ background: "var(--text-muted)" }} />{lastLabel} {amount(previous)}</span>
+        <span className="legend-day">{pointing ? "Day" : "By day"} {day + 1}</span>
       </div>
-      <ResponsiveContainer width="100%" height={190}>
-        <LineChart data={data} margin={{ top: 8, right: 12, bottom: 0, left: 0 }}>
-          <CartesianGrid vertical={false} stroke={t.grid} />
-          <XAxis
-            dataKey="day"
-            tickLine={false}
-            axisLine={{ stroke: t.axis }}
-            tick={axisTick(t.muted)}
-            ticks={[1, 8, 15, 22, days]}
-          />
-          <YAxis tickFormatter={moneyAxis} tickLine={false} axisLine={false} tick={axisTick(t.muted)} width={axisWidth()} />
-          <Tooltip
-            cursor={{ stroke: t.axis, strokeWidth: 1 }}
-            content={({ active, payload }) => {
-              const p = active && (payload?.[0]?.payload as (typeof data)[number] | undefined);
-              if (!p) return null;
-              return (
-                <div className="chart-tooltip">
-                  <strong>Day {p.day}</strong>
-                  {p.current !== undefined && <span className="subtle">{thisLabel}: {money(p.current)}</span>}
-                  {p.previous !== undefined && <span className="subtle">{lastLabel}: {money(p.previous)}</span>}
-                </div>
-              );
-            }}
-          />
-          <Line type="monotone" dataKey="previous" stroke={t.muted} strokeWidth={1.5} dot={false}
-            isAnimationActive={false} connectNulls />
-          <Line type="monotone" dataKey="current" stroke={t.series1} strokeWidth={2.5} isAnimationActive={false}
-            activeDot={{ r: 5, stroke: t.surface, strokeWidth: 2, fill: t.series1 }}
-            dot={(props: { cx?: number; cy?: number; index?: number }) =>
-              props.index === pace.this_month.length - 1 && props.cx !== undefined && props.cy !== undefined ? (
-                <circle key="end" cx={props.cx} cy={props.cy} r={4.5} fill={t.series1} stroke={t.surface} strokeWidth={2} />
-              ) : (
-                <g key={props.index} />
-              )
-            }
-          />
-        </LineChart>
-      </ResponsiveContainer>
+      <LineChart
+        name={`Running total, ${thisLabel} against ${lastLabel}`}
+        series={[
+          { key: "previous", color: "var(--text-muted)", width: 1.5, values: previous },
+          { key: "current", color: "var(--series-1)", width: 2.5, values: current },
+        ]}
+        count={days}
+        height={190}
+        at={at}
+        onMove={setAt}
+        tickAt={[0, 7, 14, 21, days - 1]}
+        tickLabel={(i) => String(i + 1)}
+        describe={(i) => [
+          `Day ${i + 1}`,
+          current[i] !== undefined && `${thisLabel} ${money(current[i])}`,
+          previous[i] !== undefined && `${lastLabel} ${money(previous[i])}`,
+        ].filter(Boolean).join(", ")}
+        fromZero
+      />
     </div>
   );
 }
@@ -305,13 +274,17 @@ interface BarRow {
 
 function RankBars({ rows, label, onSelect }: { rows: BarRow[]; label: string; onSelect?: SelectCategories }) {
   const largest = Math.max(...rows.map((r) => r.total_cents));
+  const list = useRef<HTMLDivElement>(null);
+  useFlipList(list);
   return (
+    <div className="flip-list" ref={list}>
     <ol className="rank-bars" aria-label={label}>
       {rows.map((row) => {
         const select = onSelect && row.select?.length ? () => onSelect(row.select!) : undefined;
         return (
           <li
             key={row.key}
+            data-flip={row.key}
             title={`${row.label}: ${money(row.total_cents)} (${percent(row.share)})${select ? " · Click to see just this" : ""}`}
             {...pressable(select)}
           >
@@ -323,18 +296,16 @@ function RankBars({ rows, label, onSelect }: { rows: BarRow[]; label: string; on
               </span>
             </span>
             <span className="track" aria-hidden="true">
-              {/* The 3px minimum keeps tiny amounts visible; $0 gets no bar at all. */}
-              <span
-                className="fill"
-                style={{ width: `${(row.total_cents / largest) * 100}%`, minWidth: row.total_cents > 0 ? undefined : 0 }}
-              />
+              <BarFill className="fill" share={largest > 0 ? row.total_cents / largest : 0} />
             </span>
-            <span className="value">{money(row.total_cents)}</span>
+            <span className="value"><AnimatedNumber value={row.total_cents} /></span>
             <span className="share">{percent(row.share)}</span>
           </li>
         );
       })}
     </ol>
+    <div className="flip-ghosts rank-bars" />
+    </div>
   );
 }
 
@@ -437,19 +408,23 @@ export interface Slice {
 const HOLE_TEXT_WIDTH = 96;
 const CENTER_FONT = 17;
 
-function FitInHole({ text }: { text: string }) {
+function FitInHole({ cents }: { cents: number }) {
+  const text = money(cents);
   const ref = useRef<HTMLElement>(null);
   const [size, setSize] = useState(CENTER_FONT);
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
-    el.style.fontSize = `${CENTER_FONT}px`; // measure at full size
-    const width = el.getBoundingClientRect().width;
-    const fitted = width > HOLE_TEXT_WIDTH ? Math.max(11, Math.floor((CENTER_FONT * HOLE_TEXT_WIDTH) / width)) : CENTER_FONT;
-    el.style.fontSize = `${fitted}px`;
-    setSize(fitted);
+    // Measured on a hidden copy at full size, with the final amount (this one may still be rolling to it).
+    const probe = el.cloneNode(false) as HTMLElement;
+    Object.assign(probe.style, { position: "absolute", visibility: "hidden", whiteSpace: "nowrap", fontSize: `${CENTER_FONT}px` });
+    probe.textContent = text;
+    el.after(probe);
+    const width = probe.getBoundingClientRect().width;
+    probe.remove();
+    setSize(width > HOLE_TEXT_WIDTH ? Math.max(11, Math.floor((CENTER_FONT * HOLE_TEXT_WIDTH) / width)) : CENTER_FONT);
   }, [text]);
-  return <strong ref={ref} style={{ fontSize: size }}>{text}</strong>;
+  return <strong ref={ref} style={{ fontSize: size }}><AnimatedNumber value={cents} /></strong>;
 }
 
 export function Donut({
@@ -487,7 +462,9 @@ export function Donut({
               endAngle={-270}
               stroke={t.surface}
               strokeWidth={2}
-              isAnimationActive={false}
+              isAnimationActive={!still()}
+              animationDuration={SLOW}
+              animationEasing="ease-out"
               onClick={(_: unknown, index: number) => pick(visible[index])?.()}
             >
               {visible.map((s) => (
@@ -511,7 +488,7 @@ export function Donut({
         </ResponsiveContainer>
         <div className="donut-center" aria-hidden="true">
           <span className="subtle">{centerLabel}</span>
-          <FitInHole text={money(total)} />
+          <FitInHole cents={total} />
         </div>
       </div>
       <ul className="legend">

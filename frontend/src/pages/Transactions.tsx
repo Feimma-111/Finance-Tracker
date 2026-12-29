@@ -1,13 +1,14 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { api, CSV_EXPORT_URL, type Transaction, type TransferItem } from "../api";
 import { accountLabel, useCashAccounts } from "../components/AccountField";
 import { RecurringList } from "../components/RecurringList";
 import { SubscriptionSuggestions } from "../components/Subscriptions";
 import { TransactionList } from "../components/TransactionList";
 import { TransferSheet } from "../components/TransferSheet";
-import { dateLabel, money, moneyIn, monthLabel } from "../format";
+import { dateLabel, moneyIn, monthLabel } from "../format";
 import { pressRow, useAsync } from "../hooks";
 import { TabIcons } from "../icons";
+import { AnimatedNumber, SkeletonRows } from "../motion";
 import { transactionMatcher } from "../search";
 
 export function Transactions({ version, onChanged }: { version: number; onChanged: () => void }) {
@@ -18,7 +19,8 @@ export function Transactions({ version, onChanged }: { version: number; onChange
   const [category, setCategory] = useState("");
   const [kind, setKind] = useState("");
   const months = useAsync(api.months, [version]);
-  const list = useAsync(() => api.transactions(month || null), [month, version]);
+  // Kept with the month it's for: while another month loads, the list still shows this one.
+  const list = useAsync(async () => ({ month, ...(await api.transactions(month || null)) }), [month, version]);
   const accounts = useCashAccounts(version);
 
   // Name, category, or amount ("coffee", "12.50", ">100", "50-100"); see search.ts.
@@ -36,6 +38,7 @@ export function Transactions({ version, onChanged }: { version: number; onChange
     setCategory("");
     setKind("");
   };
+  const view = JSON.stringify([list.data?.month, needle, account, category, kind]);
   const spent = items.filter((t) => t.kind === "expense").reduce((s, t) => s + t.amount_cents, 0);
   const income = items.filter((t) => t.kind === "income").reduce((s, t) => s + t.amount_cents, 0);
 
@@ -82,22 +85,36 @@ export function Transactions({ version, onChanged }: { version: number; onChange
           </div>
           {list.data && (
             <div className="summary-strip">
-              <span><strong className="num">{items.length}</strong> transactions</span>
-              <span>Spent <strong className="num">{money(spent)}</strong></span>
-              <span>Income <strong className="num amount-income">{money(income)}</strong></span>
+              <span><strong><AnimatedNumber value={items.length} format={String} /></strong> transactions</span>
+              <span>Spent <strong><AnimatedNumber value={spent} /></strong></span>
+              <span>Income <strong className="amount-income"><AnimatedNumber value={income} /></strong></span>
               <a className="btn btn-small" href={CSV_EXPORT_URL} download>Export CSV</a>
             </div>
           )}
           <div className={`card ${list.loading && list.data ? "refreshing" : ""}`}>
             {list.error && <p className="message error">{list.error}</p>}
+            {!list.data && !list.error && <SkeletonRows rows={7} />}
             {list.data && (
               <TransactionList
                 items={items}
                 onChanged={onChanged}
-                emptyText={
-                  needle ? `Nothing matches “${search.trim()}”.`
-                    : filtering ? "Nothing matches these filters."
-                      : "No transactions yet. Tap + Add to record one."
+                view={view}
+                empty={
+                  needle || filtering ? (
+                    <Empty icon={TabIcons.search}
+                      title={needle ? `Nothing matches “${needle}”` : "Nothing matches these filters"}
+                      hint={filtering && needle ? "The filters above are narrowing it too." : "Try a name, a category, or an amount like >100."}>
+                      <button className="btn btn-small" type="button" onClick={() => {
+                        setSearch("");
+                        clearFilters();
+                      }}>
+                        {needle && filtering ? "Clear search and filters" : needle ? "Clear search" : "Clear filters"}
+                      </button>
+                    </Empty>
+                  ) : (
+                    <Empty icon={TabIcons.transactions} title={month ? "Nothing this month" : "No transactions yet"}
+                      hint="Press Add to record one." />
+                  )
                 }
               />
             )}
@@ -114,6 +131,18 @@ export function Transactions({ version, onChanged }: { version: number; onChange
         </div>
       </div>
     </>
+  );
+}
+
+/** Nothing in the list: why, and a way back. */
+function Empty({ icon, title, hint, children }: { icon: ReactNode; title: string; hint: string; children?: ReactNode }) {
+  return (
+    <div className="empty-state" role="status">
+      <span className="empty-icon" aria-hidden="true">{icon}</span>
+      <strong>{title}</strong>
+      <span>{hint}</span>
+      {children}
+    </div>
   );
 }
 
