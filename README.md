@@ -11,7 +11,7 @@ home screen), or as a **terminal app**. All three read and write the same
 SQLite file on your own machine.
 
 **Built with:** Python · FastAPI · SQLite · React · TypeScript · Recharts ·
-Ollama. Backed by 230+ tests.
+Ollama. Backed by 290+ tests.
 
 **Contents:**
 [Features](#features) ·
@@ -44,10 +44,13 @@ Ollama. Backed by 230+ tests.
 ## Quick start
 
 **You need:** Python 3.15 from [python.org](https://www.python.org) (a stable
-release, not a pre-release) and [Node.js](https://nodejs.org) to build the
-frontend. On macOS, run **Install Certificates.command** in
-`/Applications/Python 3.15/` once, so Python trusts HTTPS (needed for live
-prices).
+release, not a pre-release; 3.13 works too) and [Node.js](https://nodejs.org)
+to build the frontend.
+
+The web app brings the certificates it needs for live prices (`certifi`, in
+`requirements.txt`). The terminal app on its own uses Python's: if its live
+prices don't work on macOS, run **Install Certificates.command** in
+`/Applications/Python 3.15/` once.
 
 ```bash
 python3.15 -m venv .venv
@@ -94,6 +97,7 @@ python3 main.py --db path/to/other.db        # use a different database file
 python3 main.py --list-backups               # list automatic backups
 python3 main.py --restore-backup <file>      # restore one (your current data is saved first)
 python3 main.py --reset-passcode             # forgot the passcode
+python3 main.py --snapshot                   # record today's net worth and exit (for a daily timer)
 ```
 
 ---
@@ -141,8 +145,8 @@ The web app has five pages: **Home**, **Transactions**, **Holdings**,
   category, the app offers to move every other transaction with the same
   description too.
 - **Undo:** a delete happens at once, and a bar along the bottom offers
-  **Undo** for a few seconds. The transaction comes back exactly as it was,
-  links included.
+  **Undo** for a few seconds. The transaction or transfer comes back exactly as
+  it was, links included.
 - **Search:** the search box matches every word you type.
 
   | Type | Finds |
@@ -278,7 +282,10 @@ else, and can be deleted one at a time.
    ```powershell
    setx OLLAMA_HOST "100.x.y.z:11434"
    ```
-   Then restart Ollama.
+   Then restart Ollama. It now listens on that address *instead of*
+   `127.0.0.1:11434`, so anything else on that computer that uses Ollama (an
+   editor plugin, a chat app) needs the new address too. Tailscale has to be
+   connected before Ollama starts, or the address isn't there to listen on.
 3. If the firewall blocks the port, allow only your private network:
    ```powershell
    New-NetFirewallRule -DisplayName "Ollama (Tailscale only)" -Direction Inbound -Protocol TCP -LocalPort 11434 -RemoteAddress 100.64.0.0/10 -Action Allow
@@ -375,7 +382,8 @@ math or writes SQL itself:
 3. **Catch up recurring rules:** any occurrences that have come due are turned
    into real transactions. Doing it on every request means it works the same
    on a laptop that was asleep for a month or a server that's always on, with
-   no background job.
+   no background job. It looks before it writes, so a request with nothing due
+   never takes the write lock.
 4. **Handle the request:** the endpoint parses input with the same helpers the
    terminal app uses (`parse_money`, `parse_date`, the dataclasses' own
    checks), calls the store and the pure functions, and returns JSON.
@@ -422,7 +430,7 @@ math or writes SQL itself:
 ### Balances that follow transactions
 
 A bank account stores the balance you typed and when you typed it
-(`balance_as_of`, plus `balance_mark`, the newest transaction id at that
+(`balance_as_of`, plus `balance_mark`, the highest transaction id used by that
 moment). Its balance now is that number plus whatever moved it since:
 
 - income linked to it adds, and expenses linked to it subtract
@@ -543,7 +551,8 @@ Mar 31 instead of drifting to the 28th forever.
 
 Catching up runs inside `BEGIN IMMEDIATE`, which takes the write lock before
 reading. That way two requests arriving at once can't both create the same
-occurrence.
+occurrence. A read-only check comes first, and exchange rates are fetched
+before the lock is taken, so a slow connection never blocks other requests.
 
 ### Savings goals
 
@@ -560,8 +569,12 @@ known. Each goal then shows what it needs from every paycheck.
 `prices.py` fetches quotes and daily closes from Yahoo Finance:
 
 - Quotes are cached for 15 minutes, and price history for 12 hours.
-- When offline, the app uses the last known price and labels it stale.
+- When offline, the app uses the last known price and labels it stale. It waits
+  at most 8 seconds for Yahoo; if Yahoo can't be reached at all, it leaves it
+  alone for a minute instead of making every page wait again.
 - A net-worth snapshot is only recorded when every holding could be priced.
+  Opening the app records one; `--snapshot` does the same from a daily timer,
+  so the chart has no gaps on days nobody looks.
 - Exchange rates (`TWD=X` etc.) come from the same source and are saved per
   day. A recurring charge in another currency waits for that day's rate rather
   than guessing.
@@ -593,7 +606,8 @@ known. Each goal then shows what it needs from every paycheck.
     still show up at once) and the copy is refreshed.
   - When it doesn't (3 seconds for the page; for data, 4 seconds and then a
     quick check of whether the server is there at all, since live prices can
-    be slow), the copy is returned with an `X-Offline-Copy` header.
+    be slow), or `tailscale serve` answers that the app behind it is down (502,
+    as during a restart), the copy is returned with an `X-Offline-Copy` header.
   - `api.ts` sees the header and shows "Your Mac is asleep or offline", and
     refuses changes right away instead of letting them hang.
   - Saved chats can be read, but asking needs the server. Reviews, downloads,
@@ -601,7 +615,10 @@ known. Each goal then shows what it needs from every paycheck.
 - **Undo** works because deleting returns the whole transaction, and
   `POST /api/transactions/restore` puts it back under its **old id**. The id
   matters: an account's balance counts transactions added after its balance
-  was entered by id, so a new id could count it twice.
+  was entered by id, so a new id could count it twice. A deleted
+  transaction's id is never given to another one, so it's still free. Transfers
+  work the same way (`POST /api/transfers/restore`), except that what's kept is
+  when they were entered.
 
 ### Project layout
 
@@ -620,6 +637,7 @@ finance_tracker/
   backup.py                   daily backups, safety copies, restore
   analyst.py                  fact sheets and the Ollama client
   assistant.py                chats: lookup tools, the tool loop, the number check
+  upkeep.py                   recurring catch-up and the net-worth snapshot
   paycheck.py                 pay schedule and the next paycheck
   importer.py                 CSV import: column guessing, parsing, duplicates
   cli.py                      terminal menus and command-line options
@@ -635,7 +653,7 @@ frontend/src/
   styles.css                  design tokens (light + dark) and layout
 frontend/public/sw.js         service worker: the copy shown while the computer sleeps
 tests/                        unit tests, API tests, scripted terminal sessions
-deploy/                       Mac app, systemd service, backup script
+deploy/                       Mac app, systemd service and daily timer, backup script
 docs/raspberry-pi.md          plan for an always-on Raspberry Pi
 legacy/main_v1.py             the original single-file version
 ```
@@ -679,7 +697,8 @@ also serves interactive docs at **http://127.0.0.1:8000/docs** (sign in first).
 | GET | `/api/net-worth/history` | daily snapshots |
 | GET | `/api/portfolio?period=` | investment gains and the chart |
 | GET / POST | `/api/transfers` | moves between your accounts / record one |
-| GET / PATCH / DELETE | `/api/transfers/{id}` | one / fix its amount, date, or note / remove it |
+| GET / PATCH / DELETE | `/api/transfers/{id}` | one / fix its amount, date, or note / remove it (returns it, for undo) |
+| POST | `/api/transfers/restore` | undo removing a transfer |
 | GET | `/api/fx?currency=` | today's exchange rate |
 | GET / POST | `/api/recurring` | recurring rules / add one |
 | PATCH / DELETE | `/api/recurring/{id}` | pause, resume, change / stop |
@@ -713,11 +732,11 @@ also serves interactive docs at **http://127.0.0.1:8000/docs** (sign in first).
 |---|---|
 | **Who can reach it** | Only `127.0.0.1`, plus your own devices through `tailscale serve` if you set that up. Never use `tailscale funnel`, which makes it public. |
 | **Sign-in** | A 6-digit passcode stored as a salted PBKDF2 hash (600,000 rounds). After 5 wrong tries it locks for 30 seconds, doubling up to an hour. Guesses are checked one at a time, so sending many at once gets no extra tries. Each device stays signed in for 30 days. |
-| **Sessions** | HttpOnly, SameSite=Strict cookies. The database stores only a hash of each token. |
+| **Sessions** | HttpOnly, SameSite=Strict cookies, marked Secure when the app is opened over HTTPS. The database stores only a hash of each token. |
 | **Web attacks** | Every query is parameterized. React escapes all text, including AI answers and imported CSVs. Same-site cookies block requests from other sites, and changes requested by another app's page are refused, even one on another port of the same address. No other page can show the app in a frame. CSV exports quote text a spreadsheet would run as a formula. |
-| **Data on disk** | One SQLite file, readable only by your user account, outside the project folder. `*.db`, `data/`, and `exports/` are gitignored as an extra guard. |
-| **What leaves your computer** | Ticker symbols, sent to Yahoo for prices and headlines. The AI runs on your own hardware. |
-| **The copy on your phone** | What the app last showed is kept in the browser on each device, for when the computer sleeps. Locking the app, or being signed out, erases it, so it can't be seen without the passcode. |
+| **Data on disk** | One SQLite file, readable only by your user account, outside the project folder; so are its backups. It isn't encrypted, and the passcode doesn't protect the file: whoever has a copy can read it, and could try all million passcodes. Against a stolen computer or drive, what protects it is disk encryption (FileVault, BitLocker, LUKS). `*.db`, `data/`, and `exports/` are gitignored as an extra guard. |
+| **What leaves your computer** | Requests to Yahoo Finance for prices, exchange rates, and headlines. They name the tickers you hold or look up, currency pairs such as `TWD=X`, and the market indexes the AI review mentions, but never amounts or who you are. The AI runs on your own hardware. |
+| **The copy on your phone** | What the app last showed is kept in the browser on each device, for when the computer sleeps. Locking the app, or being signed out, erases it. Until then, anyone holding the unlocked phone can open it without the passcode, so keep a screen lock on the phone. |
 
 **Where the data lives:**
 
@@ -738,6 +757,9 @@ file.
   before every schema upgrade.
 - **How:** SQLite's online backup API, so each copy is consistent even while
   the app is writing. Each copy is verified with `PRAGMA integrity_check`.
+- **Copying by hand:** use a backup or **Download a copy**, not `finance.db`
+  while the app is running. The newest changes can still be in the
+  `finance.db-wal` file next to it.
 - **Kept:** the newest 30 daily copies and 10 safety copies, in a `backups`
   folder next to the database.
 
@@ -769,8 +791,9 @@ The computer has to be awake with the server running to add or change
 anything. While it's asleep, the phone app still opens and shows what you last
 saw, with a note saying so.
 [docs/raspberry-pi.md](docs/raspberry-pi.md) is a step-by-step plan for
-moving it to an always-on Raspberry Pi. `deploy/` has its systemd service and
-a script that pulls backups to another machine.
+moving it to an always-on Raspberry Pi. `deploy/` has its systemd service, a
+timer for the daily snapshot, and a script that pulls backups to another
+machine.
 
 ---
 
@@ -791,7 +814,12 @@ Open **http://localhost:5173**. Vite reloads on every save and forwards `/api`
 to the Python server. `npm run build` makes the production copy that the Python
 server serves from `frontend/dist`.
 
-**Tests:**
+**Tests** need one more package than the app does (`httpx`, for FastAPI's test
+client):
+
+```bash
+.venv/bin/python -m pip install -r requirements-dev.txt
+```
 
 ```bash
 .venv/bin/python -m unittest discover -s tests -t .
@@ -809,7 +837,7 @@ The tests cover:
 - scripted terminal sessions
 - the AI's chats and number check, with a fake model
 
-The API tests skip themselves if the web packages aren't installed.
+The API tests skip themselves if those packages aren't installed.
 
 **Conventions:**
 

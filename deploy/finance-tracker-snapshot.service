@@ -1,0 +1,42 @@
+# What finance-tracker-snapshot.timer runs once a day, so the net-worth chart has
+# no gaps when nobody opens the app: adds recurring charges that are due, makes
+# the day's backup, and records net worth if everything could be priced.
+# Same placeholders as finance-tracker.service (see docs/raspberry-pi.md).
+# Run it now:  sudo systemctl start finance-tracker-snapshot
+# Logs:        journalctl -u finance-tracker-snapshot
+
+[Unit]
+Description=Finance Tracker daily snapshot
+Wants=network-online.target
+After=network-online.target
+RequiresMountsFor=YOUR_DATA_DIR
+# With Restart= below: up to 4 tries, 15 minutes apart, for when prices can't be reached.
+StartLimitIntervalSec=2h
+StartLimitBurst=4
+
+[Service]
+Type=oneshot
+User=YOUR_USER
+WorkingDirectory=/home/YOUR_USER/Finance-Tracker
+Environment=FINANCE_TRACKER_DB=YOUR_DATA_DIR/finance.db
+Environment=PYTHONUNBUFFERED=1
+SyslogIdentifier=finance-tracker-snapshot
+ExecStart=/home/YOUR_USER/Finance-Tracker/.venv/bin/python main.py --snapshot
+# Later: a check that the Mac is still collecting the backups goes here, as an
+# ExecStartPost= line. It runs only after a snapshot that worked.
+TimeoutStartSec=5min
+Restart=on-failure
+RestartSec=15min
+MemoryMax=200M
+
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=YOUR_DATA_DIR
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true

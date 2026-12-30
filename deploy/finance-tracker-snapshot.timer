@@ -1,0 +1,15 @@
+# Runs finance-tracker-snapshot.service every evening, in the Pi's own time zone.
+# Turn it on:   sudo systemctl enable --now finance-tracker-snapshot.timer
+# Next run:     systemctl list-timers finance-tracker-snapshot.timer
+
+[Unit]
+Description=Finance Tracker daily snapshot
+
+[Timer]
+# Early enough that every retry is still on the same day.
+OnCalendar=*-*-* 22:30
+# If the Pi was off then, run once when it's back.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

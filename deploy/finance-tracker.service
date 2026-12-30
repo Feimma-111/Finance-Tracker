@@ -1,27 +1,43 @@
 # systemd service for running the finance tracker on a Raspberry Pi (or any Linux box).
-# Install:  sudo cp deploy/finance-tracker.service /etc/systemd/system/
-#           sudo sed -i "s/YOUR_USER/$USER/g" /etc/systemd/system/finance-tracker.service
-#           sudo systemctl enable --now finance-tracker
+# docs/raspberry-pi.md has the steps, including filling in the two placeholders:
+#   YOUR_USER       the account it runs as (not root)
+#   YOUR_DATA_DIR   the folder the database is in, on the SSD
 # Logs:     journalctl -u finance-tracker -f
 
 [Unit]
 Description=Finance Tracker web app
 Wants=network-online.target
 After=network-online.target
+# If that folder's drive isn't mounted, don't start at all, instead of starting
+# over with an empty database on whatever is underneath.
+RequiresMountsFor=YOUR_DATA_DIR
 
 [Service]
 User=YOUR_USER
 WorkingDirectory=/home/YOUR_USER/Finance-Tracker
+Environment=FINANCE_TRACKER_DB=YOUR_DATA_DIR/finance.db
+# Without this, Python holds its messages back and the log stays empty.
+Environment=PYTHONUNBUFFERED=1
+SyslogIdentifier=finance-tracker
+# Listens on 127.0.0.1 only; `tailscale serve` is what your devices reach.
 ExecStart=/home/YOUR_USER/Finance-Tracker/.venv/bin/python main.py --web --port 8000
 Restart=on-failure
 RestartSec=5
 
-# Hardening: the app can only write to its own data folder.
+# It shares the Pi's memory. It normally uses well under 150 MB; if something
+# goes wrong it's slowed at the first limit and restarted at the second, before
+# it can hurt anything else. (Needs the memory cgroup: see docs/raspberry-pi.md.)
+MemoryHigh=300M
+MemoryMax=400M
+
+# Hardening: the app can only write to its own data folder, and the files it
+# makes there are readable only by its user.
+UMask=0077
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=/home/YOUR_USER/.local/share/finance-tracker
+ReadWritePaths=YOUR_DATA_DIR
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
