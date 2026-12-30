@@ -40,18 +40,11 @@ export function TransferSheet({ transfer: t, onClose, onSaved }: {
   async function remove() {
     setBusy(true);
     try {
-      await api.deleteTransfer(t.id);
+      const { deleted } = await api.deleteTransfer(t.id);
       onSaved();
       showToast({
         text: `Deleted ${moneyIn(t.from_cents, t.from_currency)} to ${t.to_name}`,
-        action: {
-          label: "Undo",
-          run: () => api.addTransfer({
-            from_account_id: t.from_account_id, to_account_id: t.to_account_id,
-            amount: (t.from_cents / 100).toFixed(2), received: (t.to_cents / 100).toFixed(2),
-            occurred_on: t.occurred_on, note: t.note,
-          }),
-        },
+        action: deleted ? { label: "Undo", run: () => api.restoreTransfer(deleted) } : undefined,
       });
     } catch (e) {
       setError((e as Error).message);

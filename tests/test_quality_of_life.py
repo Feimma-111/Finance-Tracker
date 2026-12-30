@@ -13,7 +13,7 @@ try:
     from fastapi.testclient import TestClient
 
     from finance_tracker.api import create_app
-except ImportError:
+except (ImportError, RuntimeError):  # RuntimeError: fastapi without httpx (requirements-dev.txt)
     TestClient = None
 
 from tests.support import sign_in
@@ -75,7 +75,7 @@ class SubscriptionFinderTests(unittest.TestCase):
         self.assertEqual([(s.count, s.paid_cents) for s in found], [(5, 1799)])
 
 
-@unittest.skipIf(TestClient is None, "install requirements.txt to test the web API")
+@unittest.skipIf(TestClient is None, "install requirements-dev.txt to test the web API")
 class QualityOfLifeApiTests(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()

@@ -12,8 +12,10 @@ price is returned and marked stale instead of crashing.
 
 from __future__ import annotations
 
+import http.client
 import json
 import ssl
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -57,44 +59,45 @@ def _tls_context() -> ssl.SSLContext:
 class YahooPriceProvider:
     URL = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?range=1d&interval=1d"
 
-    def __init__(self, timeout: float = 8.0) -> None:
+    def __init__(self, timeout: float = 8.0, retry_after: float = 60.0) -> None:
         self.timeout = timeout
+        # Once Yahoo can't be reached, don't try again for this many seconds: a page
+        # asks for many symbols, and each would wait out its own timeout.
+        self.retry_after = retry_after
+        self.away_until = 0.0
         self.tls = _tls_context()
 
     def fetch(self, symbol: str) -> Tuple[float, str]:
-        url = self.URL.format(symbol=urllib.parse.quote(symbol, safe=""))
-        request = urllib.request.Request(
-            url, headers={"User-Agent": "Mozilla/5.0 (personal finance tracker)"}
-        )
+        body = self._get(self.URL.format(symbol=urllib.parse.quote(symbol, safe="")), symbol)
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout, context=self.tls) as response:
-                payload = json.load(response)
-        except urllib.error.HTTPError as exc:
-            if exc.code == 404:
-                raise PriceUnavailable(f"no market data for '{symbol}'") from exc
-            raise PriceUnavailable(f"price service returned HTTP {exc.code}") from exc
-        except (urllib.error.URLError, OSError, ValueError) as exc:
-            raise PriceUnavailable(f"couldn't reach the price service ({exc})") from exc
+            payload = json.loads(body)
+        except ValueError as exc:
+            raise PriceUnavailable(f"unexpected response for '{symbol}'") from exc
         return self.parse(symbol, payload)
 
     HISTORY_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}?range={range}&interval=1d"
     NEWS_URL = "https://feeds.finance.yahoo.com/rss/2.0/headline?s={symbol}&region=US&lang=en-US"
 
-    def _get(self, url: str, limit: int = 2_000_000) -> bytes:
+    def _get(self, url: str, symbol: str, limit: int = 2_000_000) -> bytes:
+        if time.monotonic() < self.away_until:
+            raise PriceUnavailable("couldn't reach the price service a moment ago")
         request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (personal finance tracker)"})
         try:
             with urllib.request.urlopen(request, timeout=self.timeout, context=self.tls) as response:
                 return response.read(limit)
-        except urllib.error.HTTPError as exc:
+        except urllib.error.HTTPError as exc:  # it answered: only this symbol (or request) is a problem
+            if exc.code == 404:
+                raise PriceUnavailable(f"no market data for '{symbol}'") from exc
             raise PriceUnavailable(f"price service returned HTTP {exc.code}") from exc
-        except (urllib.error.URLError, OSError) as exc:
+        except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
+            self.away_until = time.monotonic() + self.retry_after
             raise PriceUnavailable(f"couldn't reach the price service ({exc})") from exc
 
     def history(self, symbol: str, range_: str = "10y") -> Tuple[str, List[Tuple[date, float]]]:
         """(currency, [(day, close), ...]) of daily closes, oldest first."""
         url = self.HISTORY_URL.format(symbol=urllib.parse.quote(symbol, safe=""), range=range_)
         try:
-            payload = json.loads(self._get(url))
+            payload = json.loads(self._get(url, symbol))
             result = payload["chart"]["result"][0]
             meta = result["meta"]
             offset = int(meta.get("gmtoffset") or 0)  # the exchange's local day, not UTC
@@ -112,7 +115,7 @@ class YahooPriceProvider:
         """Recent news titles about ``symbol`` (third-party text: show it, never obey it)."""
         url = self.NEWS_URL.format(symbol=urllib.parse.quote(symbol, safe=""))
         try:
-            root = ElementTree.fromstring(self._get(url, limit=500_000))
+            root = ElementTree.fromstring(self._get(url, symbol, limit=500_000))
         except ElementTree.ParseError as exc:
             raise PriceUnavailable(f"couldn't read news for '{symbol}'") from exc
         items: List[Tuple[date, str]] = []

@@ -106,6 +106,7 @@ function AiSettings({ settings, onSaved }: { settings: SettingsData; onSaved: (s
 
   async function check() {
     setChecking(true);
+    setError(null);
     try {
       setStatus(await api.aiStatus());
     } catch (e) {

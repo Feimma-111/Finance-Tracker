@@ -10,11 +10,12 @@ from __future__ import annotations
 
 import argparse
 import csv
+import sqlite3
 from datetime import date
 from pathlib import Path
 from typing import Callable, List, Optional, Sequence, TypeVar
 
-from . import backup, reports
+from . import backup, reports, upkeep
 from .legacy import LEGACY_META_KEY, import_legacy_file
 from .models import (
     GOLD_SYMBOL,
@@ -32,7 +33,7 @@ from .models import (
 )
 from .paths import DEFAULT_DB, EXPORT_DIR, LEGACY_FILE, database_path
 from .relocate import prepare as prepare_database
-from .prices import PriceService, PriceUnavailable, YahooPriceProvider
+from .prices import PriceProvider, PriceService, PriceUnavailable, YahooPriceProvider
 from .store import Store
 
 MAX_CATEGORY_CHOICES = 12
@@ -339,7 +340,7 @@ class App:
             return
         if any(h.asset_type.is_market_priced for h in holdings):
             self.out("Fetching prices...")
-        report = reports.value_holdings(holdings, self.prices.quote)
+        report = upkeep.net_worth(self.store, self.prices, self.today()).report
 
         self.out(f"  {'Holding':20} {'Type':7} {'Quantity':>12} {'Price':>12} {'Value':>15}")
         for line in report.lines:
@@ -520,6 +521,28 @@ def _describe_holding(h: Holding) -> str:
     return f"{h.name} - {format_money(h.manual_value_cents or 0)} ({h.asset_type.value})"
 
 
+def snapshot(db_path: str, provider: Optional[PriceProvider] = None, today: Callable[[], date] = date.today) -> int:
+    """``--snapshot``: what a daily timer runs. Prints one line for the log and
+    returns the exit code: 1 if there's no snapshot, so the timer can try again."""
+    if not Path(db_path).is_file():
+        # Never start a new, empty database here: a missing one means a wrong path or a missing drive.
+        print(f"No database at {db_path}. Nothing was done.")
+        return 1
+    try:
+        with Store(db_path) as store:
+            backup.secure_database(db_path)
+            try:
+                backup.make_backup(db_path)  # once a day
+            except (OSError, backup.BackupError, sqlite3.Error) as exc:
+                print(f"Warning: daily backup failed: {exc}")
+            result = upkeep.take_snapshot(store, PriceService(store, provider or YahooPriceProvider()), today())
+    except (sqlite3.Error, RuntimeError) as exc:
+        print(f"Couldn't use {db_path}: {exc}")
+        return 1
+    print(result.message)
+    return 0 if result.ok else 1
+
+
 def main(argv: Optional[Sequence[str]] = None) -> None:
     parser = argparse.ArgumentParser(description="Personal finance and portfolio tracker.")
     parser.add_argument(
@@ -545,6 +568,11 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         "--reset-passcode",
         action="store_true",
         help="forget the web app's passcode and sign out every device (you'll choose a new one next time)",
+    )
+    parser.add_argument(
+        "--snapshot",
+        action="store_true",
+        help="add recurring transactions that are due, record today's net worth, and exit (for a daily timer)",
     )
     parser.add_argument("--list-backups", action="store_true", help="show the automatic backups and where they are")
     parser.add_argument(
@@ -573,6 +601,9 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         print(f"Restored {source.name}. Your previous data was saved as {safety.name}.")
         print("If the web app is running, reload the page.")
         return
+
+    if args.snapshot:
+        raise SystemExit(snapshot(args.db))
 
     if args.reset_passcode:
         with Store(args.db) as store:

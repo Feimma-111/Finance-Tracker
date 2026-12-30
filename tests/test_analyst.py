@@ -3,8 +3,10 @@
 import json
 import os
 import tempfile
+import threading
 import unittest
 from datetime import date
+from unittest import mock
 
 from finance_tracker.analyst import (
     FOCUS_PROMPT,
@@ -30,7 +32,7 @@ try:
     from fastapi.testclient import TestClient
 
     from finance_tracker.api import create_app
-except ImportError:
+except (ImportError, RuntimeError):  # RuntimeError: fastapi without httpx (requirements-dev.txt)
     TestClient = None
 
 from tests.support import ask_in_chat, sign_in
@@ -427,7 +429,7 @@ class FakeAI:
         yield {"content": "About $50."}
 
 
-@unittest.skipIf(TestClient is None, "install requirements.txt to test the web API")
+@unittest.skipIf(TestClient is None, "install requirements-dev.txt to test the web API")
 class AnalystApiTests(unittest.TestCase):
     def setUp(self):
         FakeAI.online = True
@@ -601,6 +603,37 @@ class AnalystApiTests(unittest.TestCase):
         self.assertIsNone(status()["backup"])
         FakeAI.down.add(pc)
         self.assertEqual(self.client.post("/api/ai/reviews/2026-11").status_code, 503)
+
+    def test_the_pc_and_the_backup_are_asked_at_once(self):
+        # Each may take 3 seconds to give up on (a Tailscale address that's off
+        # doesn't refuse, it just never answers), so one after the other is 6.
+        pc, laptop = "http://100.64.0.1:11434", "http://100.64.0.2:11434"
+        self.client.put("/api/settings", json={"ai_url": pc, "ai_backup_url": laptop})
+        both = threading.Barrier(2, timeout=5)
+
+        def off(client):
+            both.wait()  # only gets past here if the other one is being asked too
+            raise AIUnavailable("can't reach")
+
+        with mock.patch.object(FakeAI, "models", off):
+            failed = self.client.post("/api/ai/reviews/2026-11")
+        self.assertEqual(failed.status_code, 503)
+        self.assertIn("backup Ollama isn't answering", failed.json()["detail"])
+
+        # With the PC on, nothing waits for a backup that's off.
+        answered = threading.Event()
+
+        def only_the_pc(client):
+            if client.url == laptop:
+                answered.wait(5)
+                raise AIUnavailable("can't reach")
+            return ["qwen3:14b"]
+
+        with mock.patch.object(FakeAI, "models", only_the_pc):
+            created = self.client.post("/api/ai/reviews/2026-11")
+            self.assertFalse(answered.is_set())
+            answered.set()
+        self.assertEqual((created.status_code, created.json()["model"]), (201, "qwen3:14b"))
 
     def test_model_without_tools_says_what_to_install(self):
         # llama3, say: it can write reviews, but questions need lookup tools.

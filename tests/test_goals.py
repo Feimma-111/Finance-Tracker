@@ -16,7 +16,7 @@ try:
     from fastapi.testclient import TestClient
 
     from finance_tracker.api import create_app
-except ImportError:
+except (ImportError, RuntimeError):  # RuntimeError: fastapi without httpx (requirements-dev.txt)
     TestClient = None
 
 from tests.support import ask_in_chat, sign_in
@@ -269,7 +269,7 @@ class FakeAI:
         yield {"content": "The Japan trip needs $151.35 a month."}
 
 
-@unittest.skipIf(TestClient is None, "install requirements.txt to test the web API")
+@unittest.skipIf(TestClient is None, "install requirements-dev.txt to test the web API")
 class GoalApiTests(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()

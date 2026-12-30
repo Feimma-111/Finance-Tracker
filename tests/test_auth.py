@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta, timezone
+from unittest import mock
 
 from tests import support  # noqa: F401  (lowers the hash rounds for tests)
 from finance_tracker import auth
@@ -12,9 +13,10 @@ from finance_tracker.store import Store
 
 try:
     from fastapi.testclient import TestClient
+    from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
-    from finance_tracker.api import create_app
-except ImportError:
+    from finance_tracker.api import TRUSTED_PROXIES, create_app, serve
+except (ImportError, RuntimeError):  # RuntimeError: fastapi without httpx (requirements-dev.txt)
     TestClient = None
 
 from tests.test_prices import FakeProvider
@@ -50,7 +52,7 @@ class HashingTests(unittest.TestCase):
             self.assertEqual(store.session_count(), 0)
 
 
-@unittest.skipIf(TestClient is None, "install requirements.txt to test the web API")
+@unittest.skipIf(TestClient is None, "install requirements-dev.txt to test the web API")
 class LockTests(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
@@ -175,6 +177,70 @@ class LockTests(unittest.TestCase):
                         {"origin": "http://testserver"}, {}]:
             with self.subTest(headers=headers):
                 self.assertEqual(add(content_type="application/json", **headers), 201)
+
+    # Behind `tailscale serve` (or Caddy) on the same computer: the browser talks
+    # https to the proxy, which talks http to the app, keeps the Host, and says
+    # so in X-Forwarded-Proto.
+    PROXY = {"x-forwarded-proto": "https", "x-forwarded-host": "pi.example.ts.net", "x-forwarded-for": "100.64.0.7"}
+
+    def through_proxy(self, from_address="127.0.0.1", host="pi.example.ts.net"):
+        """A browser on https://<host>, by way of a proxy at ``from_address``."""
+        served = ProxyHeadersMiddleware(self.app, trusted_hosts=TRUSTED_PROXIES)  # as uvicorn does in serve()
+        client = TestClient(served, base_url=f"http://{host}", headers=self.PROXY, client=(from_address, 50000))
+        self.addCleanup(client.close)
+        return client
+
+    def test_changes_through_an_https_proxy(self):
+        phone = self.through_proxy()
+        cookie = phone.post("/api/auth/setup", json={"passcode": "246810"}).headers["set-cookie"]
+        self.assertIn("; Secure", cookie)
+        token = cookie.split(";")[0]
+        page = {"origin": "https://pi.example.ts.net", "cookie": token}  # what a browser sends (the test client's
+        # own cookie jar won't return a Secure cookie, since it thinks it's on http)
+        for fetch_site in ({"sec-fetch-site": "same-origin"}, {}):  # {}: older browsers send only Origin
+            with self.subTest(fetch_site=fetch_site):
+                headers = {**page, **fetch_site}
+                body = {"kind": "expense", "amount": "2", "category": "Food", "description": "x"}
+                added = phone.post("/api/transactions", json=body, headers=headers)
+                self.assertEqual(added.status_code, 201, added.text)
+                path = f"/api/transactions/{added.json()['id']}"
+                self.assertEqual(phone.patch(path, json={"amount": "3"}, headers=headers).json()["amount_cents"], 300)
+                # Pages of other apps on the same Pi, and of other sites, can't.
+                for other in ({"origin": "https://pi.example.ts.net:8443"}, {"origin": "https://ntfy.example.ts.net"},
+                              {"origin": "https://evil.example"}, {"origin": "http://127.0.0.1:8000"}, {"origin": "null"},
+                              {"sec-fetch-site": "same-site"}, {"sec-fetch-site": "cross-site"}):
+                    if "origin" in other and fetch_site:
+                        other = {**other, "sec-fetch-site": "same-site"}  # what a browser says of such a page
+                    for method in ("POST", "PATCH", "DELETE"):
+                        refused = phone.request(method, path, headers={**headers, **other}, json={"amount": "9"})
+                        self.assertEqual(refused.status_code, 403, (method, other))
+                self.assertEqual(phone.delete(path, headers=headers).json()["deleted"]["amount_cents"], 300)
+
+    def test_straight_to_this_computer_still_works(self):
+        client = TestClient(ProxyHeadersMiddleware(self.app, trusted_hosts=TRUSTED_PROXIES),
+                            base_url="http://127.0.0.1:8000", client=("127.0.0.1", 50000))
+        self.addCleanup(client.close)
+        cookie = client.post("/api/auth/setup", json={"passcode": "246810"},
+                             headers={"origin": "http://127.0.0.1:8000"}).headers["set-cookie"]
+        self.assertNotIn("Secure", cookie)
+        self.assertEqual(client.post("/api/profile", json={"name": "Sam"}, headers={
+            "origin": "http://127.0.0.1:8000", "sec-fetch-site": "same-origin"}).status_code, 201)
+        self.assertEqual(client.put("/api/profile", json={"name": "Eve"},
+                                    headers={"origin": "http://127.0.0.1:3000"}).status_code, 403)
+
+    def test_only_a_proxy_on_this_computer_is_believed(self):
+        self.client.post("/api/auth/setup", json={"passcode": "246810"})
+        for address, secure in (("127.0.0.1", True), ("::1", True), ("100.64.0.7", False), ("192.168.1.20", False)):
+            with self.subTest(address=address):
+                signed_in = self.through_proxy(address).post("/api/auth/login", json={"passcode": "246810"})
+                self.assertEqual("; Secure" in signed_in.headers["set-cookie"], secure)
+
+    def test_how_the_server_is_started(self):
+        with mock.patch("uvicorn.run") as run, mock.patch("builtins.print"), \
+                mock.patch.dict(os.environ, FORWARDED_ALLOW_IPS="*"):  # can't widen who's believed
+            serve(self.db)
+        self.assertEqual(run.call_args.kwargs["host"], "127.0.0.1")
+        self.assertEqual(run.call_args.kwargs["forwarded_allow_ips"], ["127.0.0.1", "::1"])
 
     def test_other_pages_cannot_frame_the_app(self):
         self.assertEqual(self.client.get("/api/auth/status").headers["x-frame-options"], "DENY")

@@ -11,7 +11,7 @@ try:
     from fastapi.testclient import TestClient
 
     from finance_tracker.api import create_app
-except ImportError:
+except (ImportError, RuntimeError):  # RuntimeError: fastapi without httpx (requirements-dev.txt)
     TestClient = None
 
 from tests.support import sign_in
@@ -29,7 +29,7 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(format_amount(1250, "EUR"), "€12.50")
 
 
-@unittest.skipIf(TestClient is None, "install requirements.txt to test the web API")
+@unittest.skipIf(TestClient is None, "install requirements-dev.txt to test the web API")
 class CurrencyApiTests(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
@@ -121,7 +121,7 @@ class CurrencyApiTests(unittest.TestCase):
         self.assertEqual(c.get("/api/summary", params={"month": "2026-11"}).json()["spent_cents"], 0)
         self.assertEqual(len(c.get("/api/transfers").json()), 2)
 
-        self.assertEqual(c.delete(f"/api/transfers/{sent['id']}").status_code, 204)
+        self.assertEqual(c.delete(f"/api/transfers/{sent['id']}").json()["deleted"]["note"], sent["note"])
         self.assertEqual(c.delete(f"/api/transfers/{sent['id']}").status_code, 404)
         same = {"from_account_id": self.usd["id"], "to_account_id": self.usd["id"], "amount": "5"}
         self.assertEqual(c.post("/api/transfers", json=same).status_code, 400)
@@ -171,7 +171,7 @@ if __name__ == "__main__":
     unittest.main()
 
 
-@unittest.skipIf(TestClient is None, "install requirements.txt to test the web API")
+@unittest.skipIf(TestClient is None, "install requirements-dev.txt to test the web API")
 class ActivityTests(unittest.TestCase):
     """The dropdown under each holding: what moved an account, newest first."""
 

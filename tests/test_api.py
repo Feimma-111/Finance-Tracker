@@ -18,7 +18,7 @@ from tests.test_prices import FakeProvider
 TODAY = date(2026, 11, 22)
 
 
-@unittest.skipIf(TestClient is None, "install requirements.txt to test the web API")
+@unittest.skipIf(TestClient is None, "install requirements-dev.txt to test the web API")
 class ApiTests(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
@@ -314,7 +314,7 @@ if __name__ == "__main__":
     unittest.main()
 
 
-@unittest.skipIf(TestClient is None, "install requirements.txt to test the web API")
+@unittest.skipIf(TestClient is None, "install requirements-dev.txt to test the web API")
 class AccountsAndPortfolioTests(unittest.TestCase):
     """Cash accounts that follow transactions, what investments cost, and gains."""
 
@@ -425,7 +425,7 @@ class AccountsAndPortfolioTests(unittest.TestCase):
         self.assertIsNone(c.get("/api/portfolio").json()["total"])
 
 
-@unittest.skipIf(TestClient is None, "install requirements.txt to test the web API")
+@unittest.skipIf(TestClient is None, "install requirements-dev.txt to test the web API")
 class WebsiteCachingTests(unittest.TestCase):
     """After an update, the browser must get the new page (and the new styles it points to)."""
 

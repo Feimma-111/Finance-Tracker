@@ -14,7 +14,7 @@ try:
     from fastapi.testclient import TestClient
 
     from finance_tracker.api import create_app
-except ImportError:
+except (ImportError, RuntimeError):  # RuntimeError: fastapi without httpx (requirements-dev.txt)
     TestClient = None
 
 from tests.support import sign_in
@@ -187,7 +187,7 @@ class ParsingTests(unittest.TestCase):
         self.assertEqual(kinds, {"Charge": Kind.EXPENSE, "Payment": Kind.INCOME})
 
 
-@unittest.skipIf(TestClient is None, "install requirements.txt to test the web API")
+@unittest.skipIf(TestClient is None, "install requirements-dev.txt to test the web API")
 class ImportApiTests(unittest.TestCase):
     def test_preview_then_import(self):
         with tempfile.TemporaryDirectory() as folder:

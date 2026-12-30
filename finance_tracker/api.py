@@ -72,7 +72,8 @@ GET    /api/transfers                moves between your own accounts
 POST   /api/transfers                record one (converts currencies at that day's rate if needed)
 GET    /api/transfers/{id}           one transfer
 PATCH  /api/transfers/{id}           fix its amount, date or note
-DELETE /api/transfers/{id}           remove one
+DELETE /api/transfers/{id}           remove one (returns it, for undo)
+POST   /api/transfers/restore        undo that: put it back, entered when it first was
 POST   /api/holdings/{id}/payoff     pay a card off in full today, from a bank account
 GET    /api/fx?currency=             today's exchange rate (units per US dollar)
 GET    /api/recurring                recurring rules (rent, subscriptions...)
@@ -96,7 +97,9 @@ POST   /api/chats/{id}/messages      ask; the answer streams back as it's writte
 
 Recurring transactions are caught up at the start of *every* request, so
 whatever opens the app -- your laptop, your phone, a server that's always on --
-sees them as soon as they're due, with no background job needed.
+sees them as soon as they're due, with no background job needed. (On an
+always-on computer, `main.py --snapshot` once a day also keeps the net-worth
+chart going when nobody opens the app: see upkeep.py.)
 """
 
 import calendar
@@ -120,7 +123,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import auth, backup, cards, importer, portfolio, reports, subscriptions
+from . import auth, backup, cards, importer, portfolio, reports, subscriptions, upkeep
 from .analyst import (
     AIError,
     AIUnavailable,
@@ -155,7 +158,6 @@ from .models import (
     cents_to_plain,
     check_currency,
     csv_safe,
-    fx_symbol,
     to_home_cents,
     month_of,
     parse_date,
@@ -245,6 +247,19 @@ class RestoreIn(BaseModel):
     cashback_card_id: Optional[int] = None
 
 
+class RestoreTransferIn(BaseModel):
+    """A deleted transfer, exactly as DELETE /api/transfers/{id} returned it."""
+
+    id: int
+    occurred_on: str
+    from_account_id: int
+    to_account_id: int
+    from_cents: int
+    to_cents: int
+    note: str = Field("", max_length=200)
+    created_at: str
+
+
 class DismissIn(BaseModel):
     description: str = Field(max_length=200)
 
@@ -288,6 +303,9 @@ THEMES = ("system", "light", "dark")
 AI_SERVERS = (("ai_url", "ai_model", False), ("ai_backup_url", "ai_backup_model", True))
 # The backup until you change it: Ollama on the computer running this app.
 DEFAULT_BACKUP_URL = "http://localhost:11434"
+# Who may say how the browser connected (X-Forwarded-Proto: https): only a proxy on
+# this computer, such as `tailscale serve` or Caddy. From anyone else it's ignored.
+TRUSTED_PROXIES = ["127.0.0.1", "::1"]
 # Quick-add suggestions come from what you've added this many days back.
 FREQUENT_DAYS = 120
 # Subscriptions are looked for this many days back (a yearly one needs two charges).
@@ -476,20 +494,18 @@ def create_app(
     def price_service(store: Store) -> PriceService:
         return PriceService(store, provider)
 
+    fetching_rates = threading.Lock()
+
     def catch_up(store: Store) -> int:
-        """Create recurring transactions that are due. Rules in another
-        currency need that day's exchange rate, so fetch it first (cached;
-        offline, those occurrences simply wait)."""
-        due = store.currencies_due(today())
-        if due:
-            service = price_service(store)
-            for currency in due:
-                service.history(fx_symbol(currency))
-                try:
-                    service.quote(fx_symbol(currency))
-                except PriceUnavailable:
-                    pass
-        return store.apply_recurring(today())
+        """Create recurring transactions that are due. If one is waiting for an
+        exchange rate, a page's requests don't all wait for it: the first one
+        looks it up, and the rest carry on without."""
+        if not fetching_rates.acquire(blocking=False):
+            return store.apply_recurring(today())
+        try:
+            return upkeep.catch_up(store, price_service(store), today())
+        finally:
+            fetching_rates.release()
 
     def convert(store: Store, account_id: Optional[int], paid_cents: int, day: date):
         """(USD cents, currency, original cents) for an amount in the account's currency."""
@@ -552,6 +568,9 @@ def create_app(
             auth.COOKIE, token, max_age=auth.SESSION_DAYS * 86400,
             httponly=True,       # page scripts can't read it
             samesite="strict",   # other sites can't make requests with it
+            # Over https (`tailscale serve`), never send it over plain http. Not on
+            # http://127.0.0.1, where some browsers would then refuse to keep it.
+            secure=request.scope["scheme"] == "https",
             path="/",
         )
 
@@ -792,8 +811,13 @@ def create_app(
         if not servers:
             raise HTTPException(400, "The AI analyst isn't set up yet. Add your PC's address in Settings.")
         problems, answered = [], False
-        for url, preferred, backup in servers:
-            check = ai_check(url, preferred)
+        # Both are asked at once, so finding them both off takes 3 seconds, not 6.
+        # When the PC answers, nothing waits for the backup.
+        pool = ThreadPoolExecutor(max_workers=len(servers))
+        checks = [(pool.submit(ai_check, url, preferred), url, backup) for url, preferred, backup in servers]
+        pool.shutdown(wait=False)
+        for pending, url, backup in checks:
+            check = pending.result()
             if check["model"]:
                 return ai_client_factory(url), check["model"], backup
             problems.append(_ai_problem(backup, check["reachable"]))
@@ -1883,11 +1907,35 @@ def create_app(
         store.update_transfer(updated)
         return transfer_json(store, transfer_id)
 
-    @app.delete("/api/transfers/{transfer_id}", status_code=204)
-    def delete_transfer(transfer_id: int, store: Store = Depends(get_store)) -> Response:
-        if not store.delete_transfer(transfer_id):
+    @app.delete("/api/transfers/{transfer_id}")
+    def delete_transfer(transfer_id: int, store: Store = Depends(get_store)) -> Dict[str, Any]:
+        """Delete it, and return everything about it so that it can be put back (undo)."""
+        entered = store.transfer_entered(transfer_id)
+        if entered is None:
             raise HTTPException(404, f"no transfer with id {transfer_id}")
-        return Response(status_code=204)
+        # One of its accounts may have been removed since: then it can be deleted, but not put back.
+        transfer = store.get_transfer(transfer_id)
+        deleted = {**transfer_json(store, transfer_id), "created_at": entered} if transfer else None
+        store.delete_transfer(transfer_id)
+        return {"deleted": deleted}
+
+    @app.post("/api/transfers/restore", status_code=201)
+    def restore_transfer(body: RestoreTransferIn, store: Store = Depends(get_store)) -> Dict[str, Any]:
+        """Undo a delete: put the transfer back as it was, entered when it first was."""
+        try:
+            transfer = Transfer(date.fromisoformat(body.occurred_on), body.from_account_id, body.to_account_id,
+                                body.from_cents, body.to_cents, body.note, body.id)
+            entered = datetime.fromisoformat(body.created_at)
+            if entered.tzinfo is None:
+                raise ValueError("created_at needs a time zone")
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+        if not (store.is_cash_account(transfer.from_account_id) and store.is_cash_account(transfer.to_account_id)):
+            raise HTTPException(409, "It can't be put back: one of its accounts has been removed.")
+        transfer_id = store.restore_transfer(transfer, entered)
+        if transfer_id is None:
+            raise HTTPException(409, "It's already back.")
+        return transfer_json(store, transfer_id)
 
     # ---------------------------------------------------- net worth
 
@@ -1899,13 +1947,10 @@ def create_app(
         inside a GET, but it's idempotent -- checking twice in one day just
         replaces the day's number -- and only complete valuations are kept.
         """
-        holdings = store.holdings()
-        changes = store.account_changes(today())
-        balances = portfolio.account_balances([h for h in holdings if h.asset_type is AssetType.CASH], changes)
-        service = price_service(store)
-        report = reports.value_holdings(holdings, service.quote, balances, fx=service.fx_rate)
+        worth = upkeep.net_worth(store, price_service(store), today())
+        report, balances, changes = worth.report, worth.balances, worth.changes
         previous = None
-        if holdings and report.complete:
+        if report.lines and report.complete:
             previous = store.latest_snapshot_before(today())
             store.record_net_worth(today(), report.total_cents)
 
@@ -2085,7 +2130,8 @@ def serve(db_path: Union[str, Path], *, port: int = 8000, open_browser: bool = F
         threading.Timer(1.0, webbrowser.open, args=[url]).start()
     # 127.0.0.1 = only this computer can connect. Your financial data is never
     # exposed to other devices on your network.
-    uvicorn.run(create_app(db_path), host="127.0.0.1", port=port, log_level="warning")
+    uvicorn.run(create_app(db_path), host="127.0.0.1", port=port, log_level="warning",
+                proxy_headers=True, forwarded_allow_ips=TRUSTED_PROXIES)
 
 
 # ------------------------------------------------------------------ helpers

@@ -285,6 +285,9 @@ MIGRATIONS: Tuple[str, ...] = (SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEM
 
 # Safety valve: never create more than this many transactions in one catch-up.
 MAX_CATCH_UP = 1000
+# How long to wait for another connection that's writing (the web app, the nightly
+# snapshot, a backup) before giving up.
+BUSY_SECONDS = 10
 
 
 class Store:
@@ -299,10 +302,27 @@ class Store:
         self.path = str(path)
         if self.path != ":memory:":
             Path(self.path).parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(self.path, check_same_thread=check_same_thread)
+        self.conn = sqlite3.connect(self.path, timeout=BUSY_SECONDS, check_same_thread=check_same_thread)
         self.conn.row_factory = sqlite3.Row
-        self.conn.execute("PRAGMA foreign_keys = ON")
-        self._migrate()
+        try:
+            self.conn.execute("PRAGMA foreign_keys = ON")
+            self._use_wal()
+            self._migrate()
+        except Exception:
+            self.conn.close()  # not a database, or from a newer version of the app
+            raise
+
+    def _use_wal(self) -> None:
+        """Write-ahead logging: reading and writing don't wait for each other, so
+        a page load, the nightly snapshot and a backup can overlap. The file
+        remembers it. ``synchronous`` stays at SQLite's default (FULL), so a
+        power cut can't lose something you were told was saved."""
+        if self.path == ":memory:" or self.conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal":
+            return
+        try:
+            self.conn.execute("PRAGMA journal_mode = WAL")
+        except sqlite3.OperationalError:
+            pass  # in use elsewhere right now: it works either way, and the next opening tries again
 
     def _migrate(self) -> None:
         current = self.conn.execute("PRAGMA user_version").fetchone()[0]
@@ -663,14 +683,14 @@ class Store:
 
     def _insert_transaction(self, tx: Transaction, *, keep_id: bool = False) -> int:
         cursor = self.conn.execute(
-            """
+            f"""
             INSERT INTO transactions
                 (id, description, amount_cents, kind, category_id, occurred_on, recurring_id, account_id,
                  currency, original_cents, cashback_card_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (COALESCE(?, {_LAST_TX_ID} + 1), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
-                tx.id if keep_id else None,  # None: SQLite picks the next id
+                tx.id if keep_id else None,  # None: the next id never used before
                 tx.description.strip(),
                 tx.amount_cents,
                 tx.kind.value,
@@ -693,6 +713,11 @@ class Store:
         with self.conn:
             cursor = self.conn.execute("DELETE FROM transactions WHERE id = ?", (tx_id,))
             if cursor.rowcount:
+                # Its id is retired, not handed to the next one (see _LAST_TX_ID).
+                self.conn.execute(
+                    "INSERT INTO meta (key, value) VALUES ('last_deleted_transaction', ?) "
+                    "ON CONFLICT (key) DO UPDATE SET "
+                    "value = MAX(CAST(value AS INTEGER), CAST(excluded.value AS INTEGER))", (str(tx_id),))
                 self._mark_facts_changed()
         return cursor.rowcount > 0
 
@@ -998,11 +1023,11 @@ class Store:
                         n += 1
                         continue
                     self.conn.execute(
-                        """
+                        f"""
                         INSERT INTO transactions
-                            (description, amount_cents, kind, category_id, occurred_on, recurring_id, account_id,
+                            (id, description, amount_cents, kind, category_id, occurred_on, recurring_id, account_id,
                              currency, original_cents)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        VALUES ({_LAST_TX_ID} + 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (tx.description, home, tx.kind.value, category_id, due.isoformat(), rule_id,
                          tx.account_id, tx.currency, tx.original_cents),
@@ -1079,9 +1104,11 @@ class Store:
         """
         today_iso = today.isoformat()
         # Cheap check first (uses the recurring_due index), so most calls do no writing.
-        if not self.conn.execute(
-            "SELECT 1 FROM recurring WHERE active = 1 AND next_due <= ? LIMIT 1", (today_iso,)
-        ).fetchone():
+        # A currency with no saved rate at all has nothing that can be added yet either.
+        due = self.conn.execute(
+            "SELECT DISTINCT currency FROM recurring WHERE active = 1 AND next_due <= ?", (today_iso,)
+        ).fetchall()
+        if all(self.fx_rate(row["currency"], today) is None for row in due):
             return 0
 
         created = 0
@@ -1105,11 +1132,11 @@ class Store:
                         break
                     original = None if row["currency"] == HOME_CURRENCY else row["amount_cents"]
                     self.conn.execute(
-                        """
+                        f"""
                         INSERT INTO transactions
-                            (description, amount_cents, kind, category_id, occurred_on, recurring_id, account_id,
+                            (id, description, amount_cents, kind, category_id, occurred_on, recurring_id, account_id,
                              currency, original_cents)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        VALUES ({_LAST_TX_ID} + 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (row["description"], home, row["kind"], row["category_id"], due.isoformat(), row["id"],
                          row["account_id"], row["currency"], original),
@@ -1235,11 +1262,11 @@ class Store:
     def add_holding(self, holding: Holding) -> int:
         with self.conn:
             cursor = self.conn.execute(
-                """
+                f"""
                 INSERT INTO holdings (asset_type, name, symbol, quantity, manual_value_cents,
                                       bought_on, cost_basis_cents, balance_as_of, currency,
                                       balance_mark, balance_set_at, is_card, cashback_pct, due_day)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT COALESCE(MAX(id), 0) FROM transactions), ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, {_LAST_TX_ID}, ?, ?, ?, ?)
                 """,
                 (
                     holding.asset_type.value,
@@ -1305,8 +1332,7 @@ class Store:
             changes["cost_basis_cents"] = cost_basis_cents
         if balance_as_of is not None:
             changes["balance_as_of"] = balance_as_of.isoformat()
-            changes["balance_mark"] = self.conn.execute(
-                "SELECT COALESCE(MAX(id), 0) FROM transactions").fetchone()[0]
+            changes["balance_mark"] = self.conn.execute(f"SELECT {_LAST_TX_ID}").fetchone()[0]
             changes["balance_set_at"] = _utc_now_precise()
         for column in clear:
             if column not in ("bought_on", "cost_basis_cents", "cashback_pct", "due_day"):
@@ -1538,16 +1564,39 @@ class Store:
 
     def add_transfer(self, transfer: Transfer) -> int:
         with self.conn:
-            cursor = self.conn.execute(
-                """
-                INSERT INTO transfers (occurred_on, from_account_id, to_account_id, from_cents, to_cents,
-                                       note, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
-                """,
-                (transfer.occurred_on.isoformat(), transfer.from_account_id, transfer.to_account_id,
-                 transfer.from_cents, transfer.to_cents, transfer.note.strip(), _utc_now_precise()),
-            )
-        return cursor.lastrowid
+            return self._insert_transfer(None, transfer, _utc_now_precise())
+
+    def _insert_transfer(self, transfer_id: Optional[int], transfer: Transfer, entered: str) -> int:
+        return self.conn.execute(
+            """
+            INSERT INTO transfers (id, occurred_on, from_account_id, to_account_id, from_cents, to_cents,
+                                   note, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (transfer_id, transfer.occurred_on.isoformat(), transfer.from_account_id, transfer.to_account_id,
+             transfer.from_cents, transfer.to_cents, transfer.note.strip(), entered),
+        ).lastrowid
+
+    def transfer_entered(self, transfer_id: int) -> Optional[str]:
+        """When a transfer was first entered (UTC), which undoing a delete needs."""
+        row = self.conn.execute("SELECT created_at FROM transfers WHERE id = ?", (transfer_id,)).fetchone()
+        return row["created_at"] if row else None
+
+    def restore_transfer(self, transfer: Transfer, entered: datetime) -> Optional[int]:
+        """Put a deleted transfer back (undo), entered when it first was.
+
+        That time matters: a balance counts a same-day transfer entered after
+        it, so a new time could count one that's already in the number you
+        typed. Returns its id (its old one, unless that's been taken), or None
+        if it's already back.
+        """
+        when = entered.astimezone(timezone.utc).isoformat(timespec="microseconds")
+        with self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")  # so a double tap can't put it back twice
+            if self.conn.execute("SELECT 1 FROM transfers WHERE created_at = ?", (when,)).fetchone():
+                return None
+            taken = self.transfer_entered(transfer.id) if transfer.id is not None else None
+            return self._insert_transfer(None if taken else transfer.id, transfer, when)
 
     def transfers(self, limit: int = 100) -> List[Transfer]:
         rows = self.conn.execute(
@@ -1689,6 +1738,16 @@ _TX_SELECT = """
            t.account_id, t.currency, t.original_cents, t.cashback_card_id, c.name AS category
     FROM transactions t JOIN categories c ON c.id = t.category_id
 """
+
+# The highest transaction id ever used. SQLite alone would give a deleted newest
+# transaction's id to the next one. That breaks two things that rely on a later
+# transaction having a higher id: a balance counts same-day transactions added
+# after it was entered (id > balance_mark), and undoing a delete puts the
+# transaction back under its old id.
+_LAST_TX_ID = """MAX(
+        (SELECT COALESCE(MAX(id), 0) FROM transactions),
+        (SELECT COALESCE(MAX(balance_mark), 0) FROM holdings),
+        COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'last_deleted_transaction'), 0))"""
 
 _RULE_SELECT = """
     SELECT r.*, c.name AS category

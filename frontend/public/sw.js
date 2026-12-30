@@ -62,6 +62,15 @@ self.addEventListener("fetch", (event) => {
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** Fetch, but count "nobody's there" from a proxy as no answer. While the app restarts, `tailscale serve`
+    is still up and answers 502 for it; the kept copy is more use than that. (The app itself never answers
+    a GET with 502 or 504.) */
+async function ask(request, options) {
+  const response = await fetch(request, options);
+  if (response.status === 502 || response.status === 504) throw new Error("the app isn't answering");
+  return response;
+}
+
 /** The fetch, or a rejection after ``ms`` (the fetch itself carries on). */
 function within(promise, ms) {
   return Promise.race([promise, wait(ms).then(() => Promise.reject(new Error("timed out")))]);
@@ -90,7 +99,7 @@ async function keepShell(response) {
 
 async function page(event) {
   try {
-    const response = await within(fetch(event.request), PAGE_WAIT_MS);
+    const response = await within(ask(event.request), PAGE_WAIT_MS);
     awayUntil = 0;
     if (response.ok) event.waitUntil(keepShell(response.clone()).catch(() => {}));
     return response;
@@ -114,7 +123,7 @@ async function asset(request) {
 async function other(request) {
   const cache = await caches.open(SHELL);
   try {
-    const response = await within(fetch(request), PAGE_WAIT_MS);
+    const response = await within(ask(request), PAGE_WAIT_MS);
     // The page itself (fetched by the app's "new version?" check) is only kept together with
     // its files, by keepShell: kept alone, a newer page could point at files that aren't kept.
     if (response.ok && new URL(request.url).pathname !== "/") await cache.put(request, response.clone());
@@ -126,7 +135,7 @@ async function other(request) {
 
 /** Fetch from the Mac, and keep a copy (stamped with when) if it worked. */
 async function fetchAndKeep(request) {
-  const response = await fetch(request);
+  const response = await ask(request);
   if (response.status === 401) {
     await caches.delete(DATA); // signed out: nobody should see the copy without the passcode
   } else if (response.ok) {
@@ -155,7 +164,7 @@ function marked(saved) {
 
 async function macAnswers() {
   try {
-    await within(fetch("/api/auth/status", { cache: "no-store" }), PING_WAIT_MS);
+    await within(ask("/api/auth/status", { cache: "no-store" }), PING_WAIT_MS);
     return true;
   } catch {
     return false;

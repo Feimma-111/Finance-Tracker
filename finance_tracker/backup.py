@@ -41,23 +41,45 @@ def secure(path: Union[str, Path], mode: int) -> None:
         pass
 
 
+def _sidecars(db_path: Union[str, Path]) -> List[Path]:
+    """The files SQLite keeps next to a database that uses write-ahead logging."""
+    path = Path(db_path)
+    return [path.with_name(path.name + end) for end in ("-wal", "-shm")]
+
+
 def secure_database(db_path: Union[str, Path]) -> None:
-    """Make the database (and its folder) private to your user account."""
+    """Make the database (and its folder) private to your user account. While
+    it's open, SQLite keeps recent changes in ``-wal`` and ``-shm`` files next to
+    it. It creates those with the database's own permissions, so they only need
+    fixing if they were there first."""
     path = Path(db_path)
     if path.exists():
         secure(path, 0o600)
         secure(path.parent, 0o700)
+        for sidecar in _sidecars(path):
+            if sidecar.exists():
+                secure(sidecar, 0o600)
 
 
 def copy_database(source: Union[str, Path], target: Union[str, Path]) -> None:
     """Consistent copy of one SQLite file into another, then an integrity check."""
+    new_file = not Path(target).exists()
     src = sqlite3.connect(str(source))
     dst = sqlite3.connect(str(target))
     try:
         src.backup(dst)
+        if new_file:
+            # The copy inherits write-ahead logging (see Store). A backup should be
+            # one plain file that opens without leaving -wal files beside it.
+            dst.execute("PRAGMA journal_mode = DELETE")
     finally:
         dst.close()
         src.close()
+    if new_file:
+        # Apple's SQLite leaves these behind, empty of data, even after that.
+        for sidecar in _sidecars(target):
+            if sidecar.exists():
+                sidecar.unlink()
     check = sqlite3.connect(str(target))
     try:
         result = check.execute("PRAGMA integrity_check").fetchone()[0]
@@ -87,7 +109,8 @@ def make_backup(db_path: Union[str, Path], *, label: Optional[str] = None,
     target = folder / name
     if target.exists() and not label:
         return None  # already backed up today
-    temporary = target.with_name(target.name + ".tmp")
+    # The web app and the nightly snapshot may both get here at once, hence the process id.
+    temporary = target.with_name(f"{target.name}.{os.getpid()}.tmp")
     try:
         copy_database(db_path, temporary)
         secure(temporary, 0o600)

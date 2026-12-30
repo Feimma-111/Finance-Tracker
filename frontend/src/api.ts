@@ -540,6 +540,11 @@ export interface DeletedTransaction extends Transaction {
   cashback_card_id: number | null;
 }
 
+/** A deleted transfer, as the server returned it, for undo. */
+export interface DeletedTransfer extends TransferItem {
+  created_at: string; // when it was first entered: decides whether a balance already includes it
+}
+
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) {
     super(message);
@@ -594,13 +599,38 @@ async function check(path: string, response: Response): Promise<void> {
     window.dispatchEvent(new Event(LOCKED_EVENT));
   }
   if (!response.ok) {
-    let message = `${response.status} ${response.statusText}`;
+    // 502 and 504 without our own explanation: `tailscale serve` (or another proxy) answered, but the app
+    // behind it didn't. It's restarting, usually.
+    let message = response.status === 502 || response.status === 504 ? NO_MAC : `${response.status} ${response.statusText}`;
     try {
       message = describeDetail((await response.json()).detail) ?? message;
     } catch {
       // body wasn't JSON; keep the status text
     }
     throw new ApiError(message, response.status);
+  }
+}
+
+const WRITE_WAIT_MS = 4000;
+const PING_WAIT_MS = 3000;
+
+/** A change, given up on once the server is gone, so it doesn't hang for minutes. How long the change itself
+    takes doesn't matter (an AI review can take a while): after a few seconds, this only checks that the server
+    still answers. /sw.js because the service worker leaves it alone, so a kept copy can't answer instead. */
+async function send(path: string, init: RequestInit): Promise<Response> {
+  const gone = new AbortController();
+  const timer = window.setTimeout(async () => {
+    try {
+      const ping = await fetch("/sw.js", { method: "HEAD", cache: "no-store", signal: AbortSignal.timeout(PING_WAIT_MS) });
+      if (!ping.ok) gone.abort();
+    } catch {
+      gone.abort();
+    }
+  }, WRITE_WAIT_MS);
+  try {
+    return await fetch(path, { ...init, signal: gone.signal });
+  } finally {
+    window.clearTimeout(timer);
   }
 }
 
@@ -612,10 +642,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   }
   let response: Response;
   try {
-    response = await fetch(path, {
-      ...init,
-      headers: { "Content-Type": "application/json", ...init?.headers },
-    });
+    const full = { ...init, headers: { "Content-Type": "application/json", ...init?.headers } };
+    response = await (writing ? send(path, full) : fetch(path, full));
   } catch {
     throw new Error(NO_MAC);
   }
@@ -813,7 +841,11 @@ export const api = {
   addTransfer: (body: {
     from_account_id: number; to_account_id: number; amount: string; received?: string; occurred_on: string; note?: string;
   }) => request<TransferItem>("/api/transfers", json("POST", body)),
-  deleteTransfer: (id: number) => request<void>(`/api/transfers/${id}`, { method: "DELETE" }),
+  /** Returns everything about it, so restoreTransfer can put it back (null if one of its accounts is gone). */
+  deleteTransfer: (id: number) =>
+    request<{ deleted: DeletedTransfer | null }>(`/api/transfers/${id}`, { method: "DELETE" }),
+  restoreTransfer: (deleted: DeletedTransfer) =>
+    request<TransferItem>("/api/transfers/restore", json("POST", deleted)),
   getTransfer: (id: number) => request<TransferItem>(`/api/transfers/${id}`),
   updateTransfer: (id: number, body: { amount?: string; received?: string; occurred_on?: string; note?: string }) =>
     request<TransferItem>(`/api/transfers/${id}`, json("PATCH", body)),
