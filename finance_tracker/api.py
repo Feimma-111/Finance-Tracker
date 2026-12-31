@@ -2180,6 +2180,17 @@ def create_default_app() -> FastAPI:
     return create_app(prepare(database_path()))
 
 
+# How uvicorn runs the app, from a terminal (serve) or behind the Mac window (window.py).
+SERVER_OPTIONS: Dict[str, Any] = {
+    # Only this computer can connect. Your financial data is never exposed to
+    # other devices on your network.
+    "host": "127.0.0.1",
+    "log_level": "warning",
+    "proxy_headers": True,
+    "forwarded_allow_ips": TRUSTED_PROXIES,
+}
+
+
 def serve(db_path: Union[str, Path], *, port: int = 8000, open_browser: bool = False) -> None:
     import threading
     import uvicorn
@@ -2194,10 +2205,7 @@ def serve(db_path: Union[str, Path], *, port: int = 8000, open_browser: bool = F
     if open_browser:
         # Give the server a moment to start listening before the browser asks for the page.
         threading.Timer(1.0, webbrowser.open, args=[url]).start()
-    # 127.0.0.1 = only this computer can connect. Your financial data is never
-    # exposed to other devices on your network.
-    uvicorn.run(create_app(db_path), host="127.0.0.1", port=port, log_level="warning",
-                proxy_headers=True, forwarded_allow_ips=TRUSTED_PROXIES)
+    uvicorn.run(create_app(db_path), port=port, **SERVER_OPTIONS)
 
 
 # ------------------------------------------------------------------ helpers

@@ -6,12 +6,12 @@ are doing at live market prices. An optional AI analyst runs on a computer you
 own through [Ollama](https://ollama.com), so your financial data never goes to
 a cloud service.
 
-Use it as a **web app** in the browser, on your **phone** (installed to the
-home screen), or as a **terminal app**. All three read and write the same
-SQLite file on your own machine.
+Use it as a **web app** in the browser or in its own **Mac window**, on your
+**phone** (installed to the home screen), or as a **terminal app**. They all
+read and write the same SQLite file on your own machine.
 
 **Built with:** Python · FastAPI · SQLite · React · TypeScript · Recharts ·
-Ollama. Backed by 300 tests.
+Ollama. Backed by 300+ tests.
 
 **Contents:**
 [Features](#features) ·
@@ -81,8 +81,15 @@ guards against freshly published malicious releases.
 **Other ways to start it**
 
 - **Mac app:** `deploy/make-mac-app.sh` builds **Finance Tracker.app**, with a
-  $ icon. Opening it starts the server, opens the dashboard, and stays in the
-  Dock; quitting it (⌘Q) stops the server. Its log is at
+  $ icon and a window of its own: no tabs or address bar. The window needs a
+  few more packages, so install them first:
+  ```bash
+  .venv/bin/python -m pip install --only-binary=:all: --no-binary=proxy_tools -r requirements-mac.txt
+  ```
+  Closing the window or pressing ⌘Q stops the server, so if your phone is using
+  it, minimize (⌘M) or hide (⌘H) the window instead. Links to other websites
+  open in your browser. Without those packages the app opens the dashboard in
+  your browser and stays in the Dock until you quit it. Its log is at
   `~/Library/Logs/Finance Tracker.log`.
 - **Finder:** double-click **Finance Tracker.command**. It shows the server in
   a Terminal window; close the window to stop it.
@@ -93,6 +100,7 @@ guards against freshly published malicious releases.
 
 ```bash
 python3 main.py --web --port 8000 --open     # web app on a port, and open the browser
+.venv/bin/python main.py --window            # in its own window (Mac, requirements-mac.txt)
 python3 main.py --db path/to/other.db        # use a different database file
 python3 main.py --list-backups               # list automatic backups
 python3 main.py --restore-backup <file>      # restore one (your current data is saved first)
@@ -631,7 +639,7 @@ included, which is what Undo sends back.
 ### Project layout
 
 ```
-main.py                       entry point: terminal app, or --web
+main.py                       entry point: terminal app, --web, or --window
 finance_tracker/
   models.py                   dataclasses, money and date parsing
   store.py                    SQLite schema, migrations, every query
@@ -641,6 +649,7 @@ finance_tracker/
   subscriptions.py            spotting subscriptions among your charges (pure)
   prices.py                   Yahoo prices and exchange rates, with a cache
   api.py                      REST API (FastAPI) and the static site
+  window.py                   the Mac window: the server and WebKit in one program
   auth.py                     passcode hashing, sessions, lockout
   backup.py                   daily backups, safety copies, restore
   analyst.py                  fact sheets and the Ollama client
@@ -792,8 +801,10 @@ devices:
    That gives it a private HTTPS address, `https://<computer>.<tailnet>.ts.net`,
    that only your devices can open. Undo it with `tailscale serve reset`.
 3. On the phone, with Tailscale on, open that address and install it:
-   - **Android:** Chrome's ⋮ menu → *Install app*
+   - **Android:** Chrome's ⋮ menu → *Install app*, or Samsung Internet's ☰ menu →
+     *Add page to* → *Home screen*
    - **iPhone:** Safari's Share → *Add to Home Screen*
+   - **Another Mac:** Safari's File → *Add to Dock*
 
    It opens full-screen with its own icon and a bottom tab bar.
 
@@ -865,7 +876,8 @@ analyst and saved chats; the passcode lock and phone access; backups;
 multiple currencies and transfers; caps; ranked savings goals; pay and
 paychecks; credit cards with cash back and due-date reminders; quick add,
 amount math, undo, and filters; subscription spotting; an AI backup on the
-laptop; the phone app working while the computer sleeps; and the Mac app.
+laptop; the phone app working while the computer sleeps; and the Mac app, in
+its own window.
 
 Next:
 

@@ -1,0 +1,23 @@
+# Only for the Mac app's own window (`main.py --window`, deploy/make-mac-app.sh).
+# Not needed on a Raspberry Pi or a server, or to use the app in a browser.
+#
+#   .venv/bin/python -m pip install --only-binary=:all: --no-binary=proxy_tools -r requirements-mac.txt
+#
+# Those two options make pip stop instead of compiling PyObjC for a long time if
+# your Python has no ready-made build of it. proxy_tools is only published as
+# source: one small Python file, nothing to compile.
+# Pinned like requirements.txt. Tested on Python 3.15, Apple silicon.
+-r requirements.txt
+
+# window.py builds on a few of pywebview's internals: rerun its checks after changing this
+pywebview==6.2.1
+
+# What that depends on
+bottle==0.13.5
+proxy_tools==0.1.0
+pyobjc-core==13.1
+pyobjc-framework-Cocoa==13.1
+pyobjc-framework-Quartz==13.1
+pyobjc-framework-Security==13.1
+pyobjc-framework-UniformTypeIdentifiers==13.1
+pyobjc-framework-WebKit==13.1

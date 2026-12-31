@@ -1,4 +1,5 @@
--- Finance Tracker.app: the Mac app, instead of double-clicking a .command file.
+-- Finance Tracker.app when it opens your browser. (With requirements-mac.txt
+-- installed it has a window of its own instead: deploy/mac-window.py.)
 --
 -- Opening it starts the web app (unless it's already running), waits until it
 -- answers, and opens the dashboard in your browser. It stays in the Dock while
@@ -82,8 +83,9 @@ end fileExists
 
 on serverUp()
 	try
-		-- Any answer counts (signed out is still up); "connection refused" fails.
-		do shell script "curl -s -m 1 -o /dev/null " & appURL & "/api/profile"
+		-- This address answers without the passcode, and only Finance Tracker's answer
+		-- has "passcode_set" in it (another program could be on this port).
+		do shell script "curl -sf -m 1 " & appURL & "/api/auth/status | grep -q passcode_set"
 		return true
 	on error
 		return false

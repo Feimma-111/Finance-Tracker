@@ -562,7 +562,12 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         action="store_true",
         help="start the web dashboard instead of the terminal app",
     )
-    parser.add_argument("--port", type=int, default=8000, help="port for --web (default: 8000)")
+    parser.add_argument(
+        "--window",
+        action="store_true",
+        help="like --web --open, but in a window of its own (Mac; needs requirements-mac.txt)",
+    )
+    parser.add_argument("--port", type=int, default=8000, help="port for --web and --window (default: 8000)")
     parser.add_argument("--open", action="store_true", help="with --web, open the dashboard in your browser")
     parser.add_argument(
         "--reset-passcode",
@@ -581,6 +586,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         help="replace your data with a backup file (your current data is backed up first)",
     )
     args = parser.parse_args(argv)
+    chose_db = str(args.db) != str(DEFAULT_DB)
     # First run of this version: move data out of the project folder (see relocate.py).
     args.db = prepare_database(args.db)
 
@@ -611,7 +617,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
         print("Passcode cleared and every device signed out. The web app will ask for a new one.")
         return
 
-    if args.web:
+    if args.web or args.window:
         try:
             from .api import serve
         except ImportError:
@@ -621,7 +627,14 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                 "then run:  .venv/bin/python main.py --web"
             )
             raise SystemExit(1)
-        serve(args.db, port=args.port, open_browser=args.open)
+        if args.window:
+            from . import window
+
+            missing = window.whats_missing()
+            if not missing:
+                window.leave(window.run(args.db, port=args.port, chose_db=chose_db))
+            print(f"{missing} Opening it in your browser instead.")
+        serve(args.db, port=args.port, open_browser=args.open or args.window)
         return
 
     with Store(args.db) as store:
