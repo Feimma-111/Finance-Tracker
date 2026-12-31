@@ -5,7 +5,7 @@
 # deploy/mac-icon.svg.
 #
 # With requirements-mac.txt installed, the app has a window of its own
-# (deploy/mac-window.py). Without it, the app opens your browser
+# (deploy/mac-launcher.c and mac-window.py). Without it, the app opens your browser
 # (deploy/mac-app.applescript).
 #
 #   deploy/make-mac-app.sh                 # build it
@@ -16,7 +16,7 @@
 # Run it again after moving the project folder, changing those files, installing
 # requirements-mac.txt, or moving to a newer Python (3.15 to 3.16).
 # Uses only tools that come with macOS (QuickLook, sips, iconutil, osacompile,
-# codesign).
+# codesign), and for the window, Apple's Command Line Tools (xcode-select --install).
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -43,23 +43,22 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$ICONSET" -o "$WORK/applet.icns"
 
-# Python's starter program, which only Python from python.org or Homebrew has.
-STARTER="$(.venv/bin/python -c 'import sys; print(sys.base_prefix)' 2>/dev/null || true)/Resources/Python.app/Contents/MacOS/Python"
-if [ -z "${BROWSER:-}" ] && [ -x "$STARTER" ] && .venv/bin/python -c "import webview" 2>/dev/null; then
+# The window needs pywebview, a compiler for the app's small program (it comes with
+# Apple's Command Line Tools, as git does), and Python as a library to put in it.
+PYTHON_LIB="$(.venv/bin/python -c 'import sys; print(sys.base_prefix)' 2>/dev/null || true)/Python"
+if [ -z "${BROWSER:-}" ] && [ -f "$PYTHON_LIB" ] && xcode-select -p > /dev/null 2>&1 \
+    && .venv/bin/python -c "import webview" 2>/dev/null; then
   echo "Building the app, with its own window..."
+  # Written by Python, so that any folder name is quoted right.
+  .venv/bin/python -c 'import json, sys
+for name, value in zip(("PROJECT", "PORT"), sys.argv[1:]):
+    print("#define", name, json.dumps(value, ensure_ascii=False))' "$PROJECT" "$PORT" > "$WORK/config.h"
+  xcrun clang -O2 -Wall -I "$WORK" -o "$WORK/launcher" deploy/mac-launcher.c "$PYTHON_LIB"
   rm -rf "$APP"
   mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+  cp "$WORK/launcher" "$APP/Contents/MacOS/Finance Tracker"
   cp "$WORK/applet.icns" "$APP/Contents/Resources/AppIcon.icns"
   cp deploy/mac-window.py "$APP/Contents/Resources/start.py"
-  cp "$STARTER" "$APP/Contents/MacOS/python"
-  {
-    echo '#!/bin/bash'
-    echo '# Made by deploy/make-mac-app.sh. Starts this app'"'"'s own copy of Python with the project'"'"'s packages.'
-    echo 'HERE="$(cd "$(dirname "$0")" && pwd)"'
-    printf 'export __PYVENV_LAUNCHER__=%q\n' "$PROJECT/.venv/bin/python"
-    printf 'exec "$HERE/python" "$HERE/../Resources/start.py" %q %q\n' "$PROJECT" "$PORT"
-  } > "$APP/Contents/MacOS/Finance Tracker"
-  chmod +x "$APP/Contents/MacOS/Finance Tracker"
   # NSAllowsLocalNetworking: macOS otherwise refuses pages that aren't https, this Mac's own included.
   cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -81,7 +80,6 @@ if [ -z "${BROWSER:-}" ] && [ -x "$STARTER" ] && .venv/bin/python -c "import web
   <key>NSDesktopFolderUsageDescription</key><string>The Finance Tracker folder is on your Desktop.</string>
 </dict></plist>
 PLIST
-  codesign --force --sign - "$APP/Contents/MacOS/python" 2> /dev/null
   codesign --force --sign - "$APP" 2> /dev/null
   touch "$APP"
   echo "Done: $APP"
@@ -91,7 +89,7 @@ PLIST
 fi
 
 echo "Building the app, which opens your browser..."
-[ -n "${BROWSER:-}" ] || echo "(For a window of its own, install requirements-mac.txt first, then run this again.)"
+[ -n "${BROWSER:-}" ] || echo "(For a window of its own, install requirements-mac.txt and Apple's Command Line Tools first, then run this again.)"
 FOLDER="$(printf '%s' "$PROJECT" | sed 's/[&|]/\\&/g')"   # sed gives these two a meaning of their own
 sed -e "s|__PROJECT__|$FOLDER|g" -e "s|__PORT__|$PORT|g" deploy/mac-app.applescript > "$WORK/app.applescript"
 rm -rf "$APP"

@@ -1,9 +1,8 @@
 """What Finance Tracker.app runs when it has its own window: `main.py --window`.
 
-deploy/make-mac-app.sh copies this into the app, next to a copy of Python's
-small starter program. Python has to be started from inside the app: macOS names
-a program, and gives it its Dock icon, permissions and saved sign-in, after the
-app it was started from. Python's own is called "Python".
+deploy/make-mac-app.sh copies this into the app, where the app's own program
+(deploy/mac-launcher.c) runs it. By then the project folder is there and macOS
+lets the app read it.
 
 Arguments: the project folder, and the port.
 """
@@ -21,11 +20,6 @@ def main() -> None:
     os.dup2(log, 1)
     os.dup2(log, 2)
 
-    if not (project / "main.py").is_file():
-        subprocess.run(["osascript", "-e", 'display dialog "Couldn\'t find the Finance Tracker folder. '
-                        'Run deploy/make-mac-app.sh again from the project folder." '
-                        'buttons {"OK"} default button 1 with icon stop with title "Finance Tracker"'])
-        raise SystemExit(1)
     if importlib.util.find_spec("webview") is None or not (project / "frontend/dist/index.html").is_file():
         # Something's been removed or not built yet. This opens it in your browser, building the website if needed.
         print("No window (pywebview or the built website is missing): opening Finance Tracker.command", flush=True)

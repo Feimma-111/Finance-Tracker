@@ -81,8 +81,9 @@ guards against freshly published malicious releases.
 **Other ways to start it**
 
 - **Mac app:** `deploy/make-mac-app.sh` builds **Finance Tracker.app**, with a
-  $ icon and a window of its own: no tabs or address bar. The window needs a
-  few more packages, so install them first:
+  $ icon and a window of its own: no tabs or address bar. The window needs
+  Apple's Command Line Tools (`xcode-select --install`; if you have `git`, you
+  probably have them) and a few more packages, so install those first:
   ```bash
   .venv/bin/python -m pip install --only-binary=:all: --no-binary=proxy_tools -r requirements-mac.txt
   ```
