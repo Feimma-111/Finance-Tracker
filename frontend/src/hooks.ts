@@ -108,11 +108,19 @@ export function useChartTheme(): ChartTheme {
 
 export type ThemeChoice = "system" | "light" | "dark";
 
+const PAGE_COLOR = { light: "#f5f6f8", dark: "#0f1217" }; // --page in styles.css, and in index.html
+
 /** Point <html data-theme> at the choice and remember it for the next page load. */
 export function applyTheme(choice: ThemeChoice): void {
   const root = document.documentElement;
   if (choice === "system") delete root.dataset.theme;
   else root.dataset.theme = choice;
+  // The status bar around an installed app. The page has one color for a light phone and
+  // one for a dark phone; choosing a theme here makes both of them that theme's.
+  for (const meta of document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]')) {
+    const phone = meta.media.includes("dark") ? "dark" : "light";
+    meta.content = PAGE_COLOR[choice === "system" ? phone : choice];
+  }
   try {
     localStorage.setItem("theme", choice);
   } catch {

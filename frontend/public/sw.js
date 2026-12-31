@@ -13,6 +13,12 @@
 const SHELL = "finance-shell-v1"; // the page, its scripts and styles, icons
 const DATA = "finance-api-v1"; // what the API last returned (api.ts clears it too)
 
+// What an installed app needs besides the page: its name, colors and icons.
+const LOOKS = [
+  "/manifest.webmanifest", "/icon-192.png", "/icon-512.png", "/icon-maskable-192.png", "/icon-maskable-512.png",
+  "/apple-touch-icon.png", "/favicon-32.png",
+];
+
 const PAGE_WAIT_MS = 3000; // the page: then the copy
 const DATA_WAIT_MS = 4000; // data: then check whether the Mac is there at all (live prices can be slow)
 const PING_WAIT_MS = 2500;
@@ -23,7 +29,7 @@ const NEVER_KEPT = [/^\/api\/ai\//, /^\/api\/auth\/(?!status$)/, /^\/api\/backup
 let awayUntil = 0;
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(keepShell().catch(() => {}).then(() => self.skipWaiting()));
+  event.waitUntil(Promise.allSettled([keepShell(), keepLooks()]).then(() => self.skipWaiting()));
 });
 
 self.addEventListener("activate", (event) => {
@@ -95,6 +101,15 @@ async function keepShell(response) {
     const path = new URL(kept.url).pathname;
     if (path.startsWith("/assets/") && !used.includes(path)) await cache.delete(kept);
   }
+}
+
+/** Keep the icons and manifest. After this, other() refreshes each one whenever it's fetched. */
+async function keepLooks() {
+  const cache = await caches.open(SHELL);
+  await Promise.allSettled(LOOKS.map(async (path) => {
+    const file = await fetch(path, { cache: "no-cache" });
+    if (file.ok) await cache.put(path, file);
+  }));
 }
 
 async function page(event) {
