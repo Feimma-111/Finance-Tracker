@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { evaluate, isMath } from "../amountMath";
 import { currencySymbol, moneyIn } from "../format";
 
@@ -30,6 +30,34 @@ export function AmountField({
   const id = useId();
   const input = useRef<HTMLInputElement>(null);
   const [focused, setFocused] = useState(false);
+  // Hiding the keys moves everything below them up. When you leave the box by
+  // pressing on something, that has to wait until the click has landed, or the
+  // button slides out from under it and nothing happens.
+  const [leaving, setLeaving] = useState(false);
+  const pressing = useRef(false);
+  useEffect(() => {
+    if (!focused) return;
+    const down = () => void (pressing.current = true);
+    const up = () => void (pressing.current = false);
+    window.addEventListener("pointerdown", down, true);
+    window.addEventListener("pointerup", up, true);
+    window.addEventListener("pointercancel", up, true);
+    return () => {
+      window.removeEventListener("pointerdown", down, true);
+      window.removeEventListener("pointerup", up, true);
+      window.removeEventListener("pointercancel", up, true);
+      pressing.current = false;
+    };
+  }, [focused]);
+  useEffect(() => {
+    if (!leaving) return;
+    const timer = window.setInterval(() => {
+      if (pressing.current) return; // still held down
+      setFocused(false);
+      setLeaving(false);
+    }, 80);
+    return () => window.clearInterval(timer);
+  }, [leaving]);
   const math = isMath(value);
   const result = math ? evaluate(value) : null;
 
@@ -53,8 +81,11 @@ export function AmountField({
           inputMode="decimal"
           value={value}
           onChange={(e) => onChange(e.target.value)}
-          onFocus={() => setFocused(true)}
-          onBlur={() => setFocused(false)}
+          onFocus={() => {
+            setFocused(true);
+            setLeaving(false);
+          }}
+          onBlur={() => setLeaving(true)}
           placeholder={placeholder}
           required={required}
           autoFocus={autoFocus}
