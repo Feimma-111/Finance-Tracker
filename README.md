@@ -11,7 +11,7 @@ home screen), or as a **terminal app**. All three read and write the same
 SQLite file on your own machine.
 
 **Built with:** Python · FastAPI · SQLite · React · TypeScript · Recharts ·
-Ollama. Backed by 290+ tests.
+Ollama. Backed by 300 tests.
 
 **Contents:**
 [Features](#features) ·
@@ -118,7 +118,11 @@ The web app has five pages: **Home**, **Transactions**, **Holdings**,
 - **Category caps:** a bar per capped category, with a marker for how much of
   the month has gone. A label reads **On track**, **Close to the cap** (from
   85%), or **Over by $X**. Click a cap to see what it went on.
-- **Savings goals** and **Upcoming** bills, paychecks, and card payments.
+- **Savings goals**, ranked, each with what it needs per month or paycheck.
+  When you buy one, **I got it** asks what it really cost (the goal's amount is
+  filled in, and `1200+10%` adds tax), adds that as an expense, and removes the
+  goal. **Undo** reverses both.
+- **Upcoming** bills, paychecks, and card payments.
 - **Net worth** with its trend, and the AI review of the month.
 - **Card payment reminder:** when a card's payment is due within 5 days and no
   payment has been recorded since its last due date, a reminder pops up when
@@ -564,6 +568,10 @@ With a pay schedule set, `goal_per_paycheck` counts the actual paydays before
 each goal's date. Paid every two weeks, that's exact once your next payday is
 known. Each goal then shows what it needs from every paycheck.
 
+Getting a goal (`Store.buy_goal`) adds the expense and removes the goal in one
+database transaction. The reply holds the goal as it was, rank and color
+included, which is what Undo sends back.
+
 ### Prices and currencies
 
 `prices.py` fetches quotes and daily closes from Yahoo Finance:
@@ -706,6 +714,8 @@ also serves interactive docs at **http://127.0.0.1:8000/docs** (sign in first).
 | GET / POST | `/api/goals` | goals with progress and what each needs / add |
 | PUT | `/api/goals/order` | rank them (every id, top first) |
 | PUT / DELETE | `/api/goals/{id}` | change / remove |
+| POST | `/api/goals/{id}/got` | you got it: add what it cost as an expense and remove the goal, both or neither |
+| POST | `/api/goals/restore` | undo that |
 | GET / PUT / DELETE | `/api/paycheck` | your next paycheck / set / clear |
 | GET | `/api/savings/one-offs` | big one-time deposits left out of monthly income |
 | GET / PUT | `/api/settings` | theme, AI, covered categories, pay, currency, travel mode |

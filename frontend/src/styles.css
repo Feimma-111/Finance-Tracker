@@ -1098,6 +1098,13 @@ table.clickable-rows tbody tr.open > td { background: var(--surface-2); }
 }
 .goal.done .goal-rank { background: var(--goal, var(--accent)); color: #fff; }
 .goal-item[data-color="banana"] .goal.done .goal-rank { color: #202124; }
+.goal-got { flex: none; margin: 0 4px; }
+/* Phones: under the goal, lined up with its text, so it doesn't squeeze it. */
+@media (max-width: 560px) {
+  .goal-item { flex-wrap: wrap; }
+  .goal-item > .goal { flex-basis: calc(100% - 40px); padding-bottom: 6px; }
+  .goal-got { order: 1; margin: 0 0 8px 52px; min-height: 34px; }
+}
 .goal-move { display: grid; gap: 2px; flex: none; }
 .goal-move-btn {
   width: 32px; height: 28px; display: grid; place-items: center; border: none; border-radius: 8px;

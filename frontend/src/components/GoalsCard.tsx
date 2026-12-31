@@ -7,6 +7,7 @@ import { useCashAccounts } from "./AccountField";
 import { AiStatusLine, isOnline } from "./AiParts";
 import { DateInput } from "./DateInput";
 import { analysisText, FollowUpChat } from "./FollowUpChat";
+import { GotGoalSheet } from "./GotGoalSheet";
 import { Sheet } from "./Sheet";
 
 /* Savings goals ("Japan trip, $1,500 by June"), in the order you rank them,
@@ -14,7 +15,8 @@ import { Sheet } from "./Sheet";
    pay, recorded income, the spending you control and your goals, how much you
    can save -- all the numbers worked out by the app, described by the model
    on your PC. Money in an account fills the top goal first, then the next one
-   using that account, so no dollar counts twice. */
+   using that account, so no dollar counts twice. "I got it" turns a goal into
+   the expense it became (GotGoalSheet). */
 
 /** Goal colors, by Google Calendar's names, in the order new goals get them (as in models.GOAL_COLORS). */
 const GOAL_COLORS = [
@@ -44,6 +46,7 @@ function nextColor(goals: Goal[]): string {
 export function GoalsCard({ version, onChanged, status }: { version: number; onChanged: () => void; status: AsyncState<AiStatus> }) {
   const goals = useAsync(api.goals, [version]);
   const [editing, setEditing] = useState<Goal | "new" | null>(null);
+  const [getting, setGetting] = useState<Goal | null>(null);
   const [moving, setMoving] = useState(false);
   const [moveError, setMoveError] = useState<string | null>(null);
   const list = goals.data ?? [];
@@ -88,6 +91,7 @@ export function GoalsCard({ version, onChanged, status }: { version: number; onC
               key={goal.id}
               goal={goal}
               onEdit={() => setEditing(goal)}
+              onGot={() => setGetting(goal)}
               onUp={i > 0 ? () => move(i, -1) : undefined}
               onDown={i < list.length - 1 ? () => move(i, 1) : undefined}
               busy={moving}
@@ -111,6 +115,17 @@ export function GoalsCard({ version, onChanged, status }: { version: number; onC
           onClose={() => setEditing(null)}
           onSaved={() => {
             setEditing(null);
+            onChanged();
+          }}
+        />
+      )}
+      {getting && (
+        <GotGoalSheet
+          goal={getting}
+          version={version}
+          onClose={() => setGetting(null)}
+          onSaved={() => {
+            setGetting(null);
             onChanged();
           }}
         />
@@ -154,8 +169,8 @@ const Chevron = ({ up }: { up: boolean }) => (
   </svg>
 );
 
-function GoalRow({ goal, onEdit, onUp, onDown, busy }: {
-  goal: Goal; onEdit: () => void; onUp?: () => void; onDown?: () => void; busy: boolean;
+function GoalRow({ goal, onEdit, onGot, onUp, onDown, busy }: {
+  goal: Goal; onEdit: () => void; onGot: () => void; onUp?: () => void; onDown?: () => void; busy: boolean;
 }) {
   const done = goal.left_cents === 0;
   const share = goal.share ?? 0;
@@ -197,6 +212,8 @@ function GoalRow({ goal, onEdit, onUp, onDown, busy }: {
           </span>
         </span>
       </button>
+      <button type="button" className={`btn btn-small goal-got ${done ? "btn-primary" : ""}`} onClick={onGot}
+        aria-label={`I got it: ${goal.name}`}>I got it</button>
       {(onUp || onDown) && (
         <span className="goal-move">
           <button type="button" className="goal-move-btn" onClick={onUp} disabled={!onUp || busy}

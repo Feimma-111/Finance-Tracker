@@ -329,6 +329,79 @@ class GoalApiTests(unittest.TestCase):
         self.assertEqual(c.delete(f"/api/goals/{laptop['id']}").status_code, 404)
         self.assertEqual(c.put("/api/goals/999", json={"name": "X", "target": "5"}).status_code, 404)
 
+    def test_getting_a_goal(self):
+        """What it really cost becomes an expense, the goal goes away, and undo puts both back."""
+        c = self.client
+        savings = c.post("/api/holdings", json={"asset_type": "cash", "name": "Savings", "value": "2000"}).json()
+        for name, target in (("Bike", "300"), ("Laptop", "1200"), ("Japan trip", "1,500")):
+            c.post("/api/goals", json={"name": name, "target": target, "target_date": "2027-05-22",
+                                       "account_id": savings["id"]})
+        before = c.get("/api/goals").json()
+        laptop = before[1]
+        balance = lambda: next(l for l in c.get("/api/net-worth").json()["lines"] if l["id"] == savings["id"])["value_cents"]
+        self.assertEqual(balance(), 200000)
+
+        response = c.post(f"/api/goals/{laptop['id']}/got", json={  # $1,200 before tax
+            "amount": "1322.40", "category": "Electronics", "account_id": savings["id"]})
+        self.assertEqual(response.status_code, 201, response.text)
+        got = response.json()
+        tx = got["transaction"]
+        self.assertEqual((tx["description"], tx["amount_cents"], tx["kind"], tx["category"], tx["occurred_on"], tx["account_id"]),
+                         ("Laptop", 132240, "expense", "Electronics", "2026-11-22", savings["id"]))
+        self.assertEqual(balance(), 200000 - 132240)
+        self.assertEqual([(g["name"], g["rank"]) for g in c.get("/api/goals").json()], [("Bike", 1), ("Japan trip", 2)])
+        # A second tap finds nothing left to get, and adds nothing.
+        again = c.post(f"/api/goals/{laptop['id']}/got", json={"amount": "1322.40", "category": "Electronics"})
+        self.assertEqual(again.status_code, 404)
+        self.assertEqual(c.get("/api/transactions").json()["total"], 1)
+
+        restored = c.post("/api/goals/restore", json=got["undo"])
+        self.assertEqual(restored.status_code, 201, restored.text)
+        self.assertEqual(restored.json(), laptop)
+        self.assertEqual(c.get("/api/goals").json(), before)  # back in second place, with its id and color
+        self.assertEqual(c.get("/api/transactions").json()["total"], 0)
+        self.assertEqual(balance(), 200000)
+        self.assertEqual(c.post("/api/goals/restore", json=got["undo"]).status_code, 409)
+        self.assertEqual(len(c.get("/api/goals").json()), 3)
+
+    def test_getting_a_goal_is_all_or_nothing(self):
+        c = self.client
+        goal = c.post("/api/goals", json={"name": "Laptop", "target": "1200"}).json()
+        for bad in [{"amount": "", "category": "Tech"}, {"amount": "0", "category": "Tech"}, {"amount": "abc", "category": "Tech"},
+                    {"amount": "5", "category": ""}, {"amount": "5", "category": "Tech", "account_id": 999},
+                    {"amount": "5", "category": "Tech", "occurred_on": "2026-11-23"}]:  # tomorrow
+            self.assertEqual(c.post(f"/api/goals/{goal['id']}/got", json=bad).status_code, 400, bad)
+        self.assertEqual(c.post("/api/goals/999/got", json={"amount": "5", "category": "Tech"}).status_code, 404)
+        self.assertEqual((len(c.get("/api/goals").json()), c.get("/api/transactions").json()["total"]), (1, 0))
+
+    def test_getting_a_goal_with_another_account(self):
+        """Paid from an account in another currency: the amount is in that account's."""
+        c = self.client
+        taiwan = c.post("/api/holdings", json={"asset_type": "cash", "name": "Taiwan", "value": "50000", "currency": "TWD"}).json()
+        goal = c.post("/api/goals", json={"name": "Camera", "target": "500"}).json()
+        got = c.post(f"/api/goals/{goal['id']}/got", json={
+            "amount": "16000", "category": "Shopping", "account_id": taiwan["id"], "occurred_on": "2026-11-20"}).json()
+        tx = got["transaction"]
+        self.assertEqual((tx["amount_cents"], tx["paid_cents"], tx["currency"], tx["occurred_on"]),
+                         (50000, 1600000, "TWD", "2026-11-20"))
+
+    def test_undo_after_other_changes(self):
+        """A new goal took its id, its account is gone, and its expense was deleted by hand."""
+        c = self.client
+        savings = c.post("/api/holdings", json={"asset_type": "cash", "name": "Savings", "value": "2000"}).json()
+        goal = c.post("/api/goals", json={"name": "Laptop", "target": "1200", "account_id": savings["id"]}).json()
+        got = c.post(f"/api/goals/{goal['id']}/got", json={"amount": "1300", "category": "Tech"}).json()
+        c.delete(f"/api/transactions/{got['transaction']['id']}")
+        c.delete(f"/api/holdings/{savings['id']}")
+        bike = c.post("/api/goals", json={"name": "Bike", "target": "300"}).json()
+        self.assertEqual(bike["id"], goal["id"])
+        back = c.post("/api/goals/restore", json=got["undo"]).json()
+        self.assertEqual((back["name"], back["account_id"], back["target_cents"]), ("Laptop", None, 120000))
+        self.assertNotEqual(back["id"], bike["id"])
+        self.assertEqual({g["name"] for g in c.get("/api/goals").json()}, {"Laptop", "Bike"})
+        bad = {**got["undo"], "goal": {**got["undo"]["goal"], "created_at": "yesterday"}}
+        self.assertEqual(c.post("/api/goals/restore", json=bad).status_code, 400)
+
     def test_income_settings_and_savings_check(self):
         c = self.client
         income = c.put("/api/settings", json={"income_hourly": "18.50", "income_hours_per_week": 20,

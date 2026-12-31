@@ -62,6 +62,8 @@ POST   /api/goals                    add one
 PUT    /api/goals/order              rank them: every id, top first (money goes to the top one first)
 PUT    /api/goals/{id}               change one
 DELETE /api/goals/{id}               remove one
+POST   /api/goals/{id}/got           you got it: add what it cost as an expense, and remove the goal
+POST   /api/goals/restore            undo that: remove the expense, and put the goal back
 POST   /api/ai/savings               the AI on how much you can save (not saved)
 GET    /api/savings/one-offs         big one-time deposits left out of monthly income
 GET    /api/paycheck                 your next paycheck, before it's paid (null if none)
@@ -412,6 +414,35 @@ class GoalIn(BaseModel):
 
 class GoalOrderIn(BaseModel):
     ids: List[int] = Field(max_length=200, description="every goal's id, top-ranked first")
+
+
+class GotGoalIn(BaseModel):
+    amount: str = Field(max_length=30, description="what it really cost, in the account's currency")
+    category: str = Field(max_length=60)
+    occurred_on: Optional[str] = Field(None, description="YYYY-MM-DD; blank means today")
+    account_id: Optional[int] = Field(None, description="cash account or card it was paid from")
+
+
+class GotGoal(BaseModel):
+    """A goal as it was before you got it."""
+
+    id: int
+    name: str = Field(max_length=80)
+    target_cents: int
+    currency: str = Field(max_length=3)
+    target_date: Optional[str] = None
+    account_id: Optional[int] = None
+    saved_cents: int = 0
+    color: str = Field("", max_length=20)
+    rank: int
+    created_at: str = Field(max_length=40)
+
+
+class RestoreGoalIn(BaseModel):
+    """What POST /api/goals/{id}/got returned."""
+
+    transaction_id: int
+    goal: GotGoal
 
 
 class CapIn(BaseModel):
@@ -1145,8 +1176,7 @@ def create_app(
             raise HTTPException(409, "It can't be put back anymore. Add it again instead.")
         return _tx_json(store.get_transaction(tx.id))
 
-    @app.post("/api/transactions", status_code=201)
-    def add_transaction(body: TransactionIn, store: Store = Depends(get_store)) -> Dict[str, Any]:
+    def build_transaction(store: Store, body: TransactionIn) -> Transaction:
         try:
             paid = parse_money(body.amount)
             if paid <= 0:
@@ -1154,7 +1184,7 @@ def create_app(
             account_id = _account_or_400(store, body.account_id)
             occurred_on = parse_date(body.occurred_on or "", today=today())
             home, currency, original = convert(store, account_id, paid, occurred_on)
-            tx = Transaction(
+            return Transaction(
                 description=body.description.strip(),
                 amount_cents=home,
                 category=body.category,
@@ -1166,7 +1196,10 @@ def create_app(
             )
         except ValueError as exc:
             raise HTTPException(400, str(exc)) from None
-        tx_id = store.add_transaction(tx)
+
+    @app.post("/api/transactions", status_code=201)
+    def add_transaction(body: TransactionIn, store: Store = Depends(get_store)) -> Dict[str, Any]:
+        tx_id = store.add_transaction(build_transaction(store, body))
         return _tx_json(store.get_transaction(tx_id))
 
     @app.get("/api/transactions/{tx_id}")
@@ -1784,6 +1817,39 @@ def create_app(
             raise HTTPException(404, f"no goal with id {goal_id}")
         store.update_goal(goal_id, build_goal(store, body))
         return one_goal_json(store, goal_id)
+
+    @app.post("/api/goals/restore", status_code=201)
+    def restore_goal(body: RestoreGoalIn, store: Store = Depends(get_store)) -> Dict[str, Any]:
+        """Undo getting a goal: remove what it cost, and put the goal back as it was."""
+        g = body.goal
+        try:
+            goal = SavingsGoal(
+                name=g.name, target_cents=g.target_cents, currency=check_currency(g.currency),
+                target_date=date.fromisoformat(g.target_date) if g.target_date else None,
+                account_id=g.account_id, saved_cents=g.saved_cents, id=g.id, color=g.color,
+            )
+            datetime.fromisoformat(g.created_at)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+        goal_id = store.undo_buy_goal(body.transaction_id, goal, g.rank, g.created_at)
+        if goal_id is None:
+            raise HTTPException(409, "It's already back.")
+        return one_goal_json(store, goal_id)
+
+    @app.post("/api/goals/{goal_id}/got", status_code=201)
+    def got_goal(goal_id: int, body: GotGoalIn, store: Store = Depends(get_store)) -> Dict[str, Any]:
+        """You got what you were saving for: add what it cost as an expense, and remove the goal."""
+        goal = store.get_goal(goal_id)
+        if goal is None:
+            raise HTTPException(404, f"no goal with id {goal_id}")
+        bought = store.buy_goal(goal_id, build_transaction(store, TransactionIn(
+            description=goal.name, amount=body.amount, category=body.category,
+            occurred_on=body.occurred_on, account_id=body.account_id)))
+        if bought is None:
+            raise HTTPException(404, f"no goal with id {goal_id}")
+        tx_id, row = bought
+        # "undo" is what POST /api/goals/restore takes.
+        return {"transaction": _tx_json(store.get_transaction(tx_id)), "undo": {"transaction_id": tx_id, "goal": row}}
 
     @app.delete("/api/goals/{goal_id}", status_code=204)
     def delete_goal(goal_id: int, store: Store = Depends(get_store)) -> Response:

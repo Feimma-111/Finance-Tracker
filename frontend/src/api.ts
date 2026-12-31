@@ -109,6 +109,11 @@ export interface GoalInput {
   saved?: string;
   color?: string; // blank: a new goal gets one picked, an edit keeps its own
 }
+/** The expense a goal turned into, and what restoreGoal needs to undo it. */
+export interface GotGoal {
+  transaction: Transaction;
+  undo: { transaction_id: number; goal: Record<string, unknown> };
+}
 export interface SavingsCheck {
   created_at: string;
   model: string;
@@ -829,6 +834,10 @@ export const api = {
   /** Every goal's id, top-ranked first. */
   rankGoals: (ids: number[]) => request<Goal[]>("/api/goals/order", json("PUT", { ids })),
   deleteGoal: (id: number) => request<void>(`/api/goals/${id}`, { method: "DELETE" }),
+  /** You got it: adds what it cost as an expense and removes the goal, both or neither. */
+  gotGoal: (id: number, body: { amount: string; category: string; occurred_on: string; account_id: number | null }) =>
+    request<GotGoal>(`/api/goals/${id}/got`, json("POST", body)),
+  restoreGoal: (undo: GotGoal["undo"]) => request<Goal>("/api/goals/restore", json("POST", undo)),
   savingsCheck: () => request<SavingsCheck>("/api/ai/savings", { method: "POST" }),
   oneOffDeposits: () => request<Transaction[]>("/api/savings/one-offs"),
   paycheck: () => request<Paycheck | null>("/api/paycheck"),

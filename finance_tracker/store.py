@@ -711,14 +711,17 @@ class Store:
 
     def delete_transaction(self, tx_id: int) -> bool:
         with self.conn:
-            cursor = self.conn.execute("DELETE FROM transactions WHERE id = ?", (tx_id,))
-            if cursor.rowcount:
-                # Its id is retired, not handed to the next one (see _LAST_TX_ID).
-                self.conn.execute(
-                    "INSERT INTO meta (key, value) VALUES ('last_deleted_transaction', ?) "
-                    "ON CONFLICT (key) DO UPDATE SET "
-                    "value = MAX(CAST(value AS INTEGER), CAST(excluded.value AS INTEGER))", (str(tx_id),))
-                self._mark_facts_changed()
+            return self._delete_transaction(tx_id)
+
+    def _delete_transaction(self, tx_id: int) -> bool:
+        cursor = self.conn.execute("DELETE FROM transactions WHERE id = ?", (tx_id,))
+        if cursor.rowcount:
+            # Its id is retired, not handed to the next one (see _LAST_TX_ID).
+            self.conn.execute(
+                "INSERT INTO meta (key, value) VALUES ('last_deleted_transaction', ?) "
+                "ON CONFLICT (key) DO UPDATE SET "
+                "value = MAX(CAST(value AS INTEGER), CAST(excluded.value AS INTEGER))", (str(tx_id),))
+            self._mark_facts_changed()
         return cursor.rowcount > 0
 
     def restore_transaction(self, tx: Transaction) -> bool:
@@ -1559,6 +1562,45 @@ class Store:
             cursor = self.conn.execute("DELETE FROM savings_goals WHERE id = ?", (goal_id,))
             self._mark_facts_changed()
         return cursor.rowcount > 0
+
+    def buy_goal(self, goal_id: int, purchase: Transaction) -> Optional[Tuple[int, Dict[str, Any]]]:
+        """You got what you were saving for: add the purchase and remove the
+        goal, both or neither. Returns the purchase's id and the goal's row
+        (which undo_buy_goal needs), or None if the goal is already gone."""
+        with self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")  # so a double tap can't buy it twice
+            row = self.conn.execute("SELECT * FROM savings_goals WHERE id = ?", (goal_id,)).fetchone()
+            if row is None:
+                return None
+            tx_id = self._insert_transaction(purchase)
+            self.conn.execute("DELETE FROM savings_goals WHERE id = ?", (goal_id,))
+            self._mark_facts_changed()
+        return tx_id, dict(row)
+
+    def undo_buy_goal(self, tx_id: int, goal: SavingsGoal, rank: int, created_at: str) -> Optional[int]:
+        """Undo buy_goal: remove the purchase and put the goal back where it was
+        in your ranking. Returns the goal's id (its old one, unless a new goal
+        has taken it), or None if it's already back."""
+        with self.conn:
+            self.conn.execute("BEGIN IMMEDIATE")
+            if self.conn.execute("SELECT 1 FROM savings_goals WHERE created_at = ? AND name = ?",
+                                 (created_at, goal.name)).fetchone():
+                return None
+            self._delete_transaction(tx_id)
+            free = self.get_goal(goal.id) is None if goal.id is not None else False
+            account = self.get_holding(goal.account_id) if goal.account_id is not None else None
+            cursor = self.conn.execute(
+                """
+                INSERT INTO savings_goals (id, name, target_cents, currency, target_date, account_id, saved_cents,
+                                           created_at, color, rank)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (goal.id if free else None, goal.name, goal.target_cents, goal.currency,
+                 goal.target_date.isoformat() if goal.target_date else None, account.id if account else None,
+                 goal.saved_cents, created_at, goal.color, rank),
+            )
+            self._mark_facts_changed()
+        return cursor.lastrowid
 
     # -------------------------------------------------------------- transfers
 
